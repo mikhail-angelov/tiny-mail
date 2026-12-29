@@ -4,6 +4,8 @@ import type { Language } from "../../shared/contract.ts";
 export const language=signal<Language>("ru");
 
 const english={
+  "Активны только первые ": "Only the first ",
+  " ссылок": " links are active",
   "Удалить этот черновик с Mac?": "Delete this draft from your Mac?",
   "Письмо могло быть доставлено. Проверьте «Отправленные». Отправить ещё раз с риском дубликата?": "This message may have been delivered. Check Sent. Send again and risk a duplicate?",
   "Не удалось открыть настройки": "Could not open settings",

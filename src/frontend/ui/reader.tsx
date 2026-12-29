@@ -108,10 +108,10 @@ export function MessagePane({main}:{main:RefObject<HTMLElement>}) {
         </select>
         <button id="toggle-format" hidden={!body?.html} onClick={()=>{setTextFor(html?version:-1);}}>{html?t("Текст"):"HTML"}</button>
       </div>
-      <iframe id="email-html" title={t("HTML письма")} sandbox="" referrerPolicy="no-referrer" hidden={!html}
+      <iframe id="email-html" title={t("HTML письма")} sandbox="allow-top-navigation-to-custom-protocols" referrerPolicy="no-referrer" hidden={!html}
         srcDoc={documentHTML}/>
       <div ref={previewRef} id="preview" hidden={!!html}>{plain?.parts ?? (html?"":preview)}</div>
-      <footer>{[warning,limited ? `Активны только первые ${linkLimit} ссылок` : ""].filter(Boolean).join(" · ")}</footer>
+      <footer>{[warning,limited ? t("Активны только первые ")+linkLimit+t(" ссылок") : ""].filter(Boolean).join(" · ")}</footer>
     </article>
   </>;
 }

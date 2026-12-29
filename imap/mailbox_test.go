@@ -145,6 +145,29 @@ func TestReadHTMLAndInlineParts(t *testing.T) {
 	}
 }
 
+func TestMailLinkDestinations(t *testing.T) {
+	doc, err := html.Parse(strings.NewReader(`<a href=" //example.invalid/a?x=1&amp;y=2 ">ok</a>
+        <a href="https://example.invalid/#read">next</a>
+        <a href="javascript:alert(1)">script</a>
+        <a href="https://user@example.invalid">credentials</a>
+        <a href="tinymail-link:1">forged</a>`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var links []string
+	clean(doc, map[string][]*html.Attribute{}, &links)
+	if !slices.Equal(links, []string{"https://example.invalid/a?x=1&y=2", "https://example.invalid/#read"}) {
+		t.Fatal("unexpected destinations")
+	}
+	var markup strings.Builder
+	if err := html.Render(&markup, doc); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(markup.String(), "href=") != 2 || strings.Contains(markup.String(), "example.invalid") {
+		t.Fatal("unsafe link markup")
+	}
+}
+
 func TestMarkupAllowlist(t *testing.T) {
 	doc, err := html.Parse(strings.NewReader(`<!-- private --><style>p{background:url(x)}</style>
  <form><p style="background:url(y)" id="kept" src="bad"><a href="file:///tmp">no</a>

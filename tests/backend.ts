@@ -138,7 +138,11 @@ try {
   check(id && notifications.length===1,"duplicate or missing notification");
   onNotificationClick(id);
   check(events.at(-1)?.name==="showInbox" && events.at(-1)?.data===address,"notification target");
-  check(onNavigate({window:"main",kind:"policy",url:"tinymail-link:2"})==="deny","navigation policy");
+  const previousEvents=events.length;
+  onNavigate({window:"main",kind:"policy",url:"tinymail-link:2",isMainFrame:true});
+  onNavigate({window:"settings",kind:"policy",url:"tinymail-link:2",isMainFrame:false});
+  check(events.length===previousEvents,"only reader subframes dispatch internal links");
+  check(onNavigate({window:"main",kind:"policy",url:"tinymail-link:2",isMainFrame:false})==="deny","navigation policy");
   check(events.at(-1)?.name==="link" && events.at(-1)?.data===2,"link target");
   for (const url of ["file:///tmp","bad","https://user@example.invalid","https://example.invalid/"]) {
     check(!await api.link({url}),"unapproved link");

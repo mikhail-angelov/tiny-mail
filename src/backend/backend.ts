@@ -108,7 +108,7 @@ export function createBackend({openCache,createWorker}:Dependencies) {
   function onNavigate(info:TinyNavEvent) {
     if (info.kind !== "policy") return;
     const link = /^tinymail-link:(\d+)$/.exec(info.url);
-    if (link) push("link", Number(link[1]));
+    if (link && info.window==="main" && info.isMainFrame===false) push("link", Number(link[1]));
     return "deny";
   }
 
@@ -206,7 +206,7 @@ export function createBackend({openCache,createWorker}:Dependencies) {
       const ok = await app.dialog.confirm(tr("Открыть ","Open ") + dest.hostname + tr(" в браузере?"," in your browser?"), {
         detail: dest.href, ok:tr("Открыть","Open"), cancel:tr("Отмена","Cancel")
       });
-      if (ok) await app.shell.open(dest.href);
+      if (ok && !await app.shell.open(dest.href)) throw new Error("open");
       return ok;
     },
     change: input => mailbox.change(input,{accounts,check,send,cache,sync,fetchPage}),

@@ -127,7 +127,11 @@ func clean(parent *html.Node, refs map[string][]*html.Attribute, links *[]string
 					}
 				case "href":
 					// Only a local index reaches the sandbox. The host confirms the actual URL.
-					if n.Data != "a" || !webURL(strings.TrimSpace(a.Val)) {
+					a.Val = strings.TrimSpace(a.Val)
+					if strings.HasPrefix(a.Val, "//") {
+						a.Val = "https:" + a.Val
+					}
+					if n.Data != "a" || !webURL(a.Val) {
 						continue
 					}
 					if len(*links) >= maxLinks {
@@ -136,7 +140,7 @@ func clean(parent *html.Node, refs map[string][]*html.Attribute, links *[]string
 						}
 						continue
 					}
-					*links = append(*links, strings.TrimSpace(a.Val))
+					*links = append(*links, a.Val)
 					a.Val = "tinymail-link:" + strconv.Itoa(len(*links)-1)
 				case "src", "background":
 					if a.Key == "src" && n.Data != "img" {

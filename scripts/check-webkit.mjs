@@ -42,6 +42,11 @@ try {
       app=instance;
       app.menu.set([{role:"app",items:[{id:"settings",label:"Настройки…",key:","}]}]);
     }
+    export function onNavigate(info){
+      if(info.kind!=="policy") return;
+      if(info.url==="tinymail-link:0" && info.isMainFrame===false) app.push("link",0);
+      return "deny";
+    }
     const handlers={
       preferences:()=>prefs,
       openSettings(){
@@ -69,7 +74,8 @@ try {
       notifications:()=>"granted",
       page:({folder})=>({messages:[{account:address,folder,uid:1,validity:1,
         sender:"Test",subject:"Test",address,preview:"Test",date:1,unread:seen===0}],next:0,validity:1}),
-      read:()=>({text:"Test",remote:true,html:'<p>Test</p><img src="${url}"><script>tiny.api.call("probe")</script>'}),
+      link:({url})=>mark(${JSON.stringify(join(cwd,"link"))},url).then(()=>true),
+      read:()=>({text:"Test",remote:true,links:["https://example.invalid/target"],html:'<p><a href="tinymail-link:0">Test</a></p><img src="${url}"><script>tiny.api.call("probe")</script>'}),
       probe(){ calls++; },
       allow:()=>mark(${JSON.stringify(allowed)},"ok"),
       async report(status,app,meta){
@@ -144,7 +150,8 @@ try {
         loaded=false;
         document.querySelector(".row").click();
         await wait(()=>loaded,"message load");
-        if(frame.getAttribute("sandbox")!=="" || frame.contentDocument) throw Error("sandbox");
+        if(frame.getAttribute("sandbox")!=="allow-top-navigation-to-custom-protocols" || frame.contentDocument) throw Error("sandbox");
+        frame.contentWindow.location.replace("tinymail-link:0");
         const child=document.createElement("iframe");
         let reply;
         window.addEventListener("message",e=>{ if(e.source===child.contentWindow) reply=e.data; });
@@ -187,6 +194,8 @@ try {
   // Launch in the foreground so WebKit reports a visible reading pane.
   await run("open",["-W","-n",join(cwd,"dist/Mail Check.app")],{cwd,timeout:20000});
   const data = JSON.parse(readFileSync(result,"utf8"));
+  if(!existsSync(join(cwd,"link")) || readFileSync(join(cwd,"link"),"utf8")!=="https://example.invalid/target")
+    throw Error("HTML link did not reach the browser handler");
   if (data.status!=="ok" || data.calls || data.window!=="main" || data.origin!=="file://" || before || !after)
     throw Error(JSON.stringify({data,before,after}));
   console.log("WebKit OK: settings window, live theme, mark seen, autosave, resume, undo, isolated frame, requests before/after consent",before,after);

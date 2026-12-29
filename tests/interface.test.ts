@@ -173,7 +173,8 @@ test("mail interface with simulated native bridge",async t=>{
     button(".row");
     await setImmediate();
     const frame = element("#email-html","iframe");
-    assert.equal(frame.getAttribute("sandbox"),"");
+    assert.equal(frame.getAttribute("sandbox"),"allow-top-navigation-to-custom-protocols");
+    assert.match(document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute("content") ?? "",/frame-src 'self' about: tinymail-link:;/);
     assert.match(frame.srcdoc,/img-src data:;/);
     button("#load-images");
     await setImmediate();
