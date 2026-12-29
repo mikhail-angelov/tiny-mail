@@ -1,0 +1,65 @@
+<p align="center"><img src="icon.png" alt="Tiny Mail" width="128"></p>
+
+# Tiny Mail
+
+[![Build and release](https://github.com/mikhail-angelov/tiny-mail/actions/workflows/checks.yml/badge.svg)](https://github.com/mikhail-angelov/tiny-mail/actions/workflows/checks.yml)
+
+Tiny Mail is a lightweight IMAP client for macOS. It opens the newest messages first and fetches older pages as you scroll. A bounded SQLite cache keeps recent mail available locally. English and Russian are built in.
+
+![Tiny Mail inbox in English, light theme](docs/inbox-en.png)
+
+## Install
+
+Requires macOS 15 or later on Apple Silicon or Intel.
+
+```sh
+brew install --cask mikhail-angelov/tap/tiny-mail
+```
+
+You can also download the [latest release](https://github.com/mikhail-angelov/tiny-mail/releases/latest), verify the ZIP against the matching SHA-256 file and drag Tiny Mail into Applications. Choose `arm64` for Apple Silicon or `x86_64` for Intel.
+
+The app is ad-hoc signed and has not been notarized by Apple. macOS may ask you to review the downloaded app in System Settings → Privacy & Security.
+
+## Connect a mailbox
+
+Open **Settings → Accounts → Add Account**. Enter your address to see provider-specific setup instructions.
+
+- Gmail, Yandex Mail and Mail.ru use app passwords. Enable IMAP access in your provider settings where required.
+- Personal Outlook.com, Hotmail, Live and MSN accounts use Microsoft device sign-in. Bring your own public Entra application ID. This integration has been tested with simulated authentication responses only.
+
+Switch languages under **Settings → General → Language**. New installations use the macOS language preference, with English as the fallback.
+
+## Using Tiny Mail
+
+- Browse individual folders or the combined inbox. Search on the server across all accounts or narrow the search to one folder.
+- Read HTML mail in an isolated frame. Remote images stay blocked until you choose to load them.
+- Use Shift-click and Command-click to select messages. Delete moves them to Trash after an eight-second undo period. Servers must support IMAP MOVE.
+- Compose, reply, forward and attach files. Drafts are saved locally on this Mac.
+- Adjust column widths, choose a light or dark theme, and enable notifications. Manage server rules through your provider’s settings.
+
+Credentials are kept in macOS Keychain. Cached messages and local drafts are stored on disk. Disconnecting an account removes its local drafts, cached data and credentials. It leaves server mail in place.
+
+## Русский интерфейс
+
+В настройках откройте **General → Language → Русский**. В разделе **Учётные записи** нажмите **Подключить ящик**. После ввода адреса появятся инструкции для вашего провайдера.
+
+![Входящие в Tiny Mail на русском языке, тёмная тема](docs/inbox-ru.png)
+
+Both screenshots use fictional accounts and messages.
+
+## Build from source
+
+Install the Xcode command line tools, Go as specified in [imap/go.mod](imap/go.mod), Node.js 24 and [Tiny.js 0.67.0](https://github.com/tarwin/tinyjsapp/releases/tag/v0.67.0). The default Tiny.js install directory is `~/.tinyjs`. For another location set `TJS` to the path of its `bin/tjs` executable.
+
+```sh
+npm ci --ignore-scripts
+make test
+make release-check
+open "dist/Tiny Mail.app"
+```
+
+The WebKit check opens a temporary test window and needs an active macOS desktop. Tests run with synthetic messages and local servers. Runtime dependency notices are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+## Releases
+
+Update the version in `tinyjs.json`, then push its matching `vX.Y.Z` tag. GitHub Actions tests and builds on both architectures and publishes the ZIPs and checksums together. The [Homebrew tap](https://github.com/mikhail-angelov/homebrew-tap) checks for new stable releases automatically. Its Tiny Mail workflow can also be run manually after publication.

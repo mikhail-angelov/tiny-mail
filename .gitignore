@@ -1,0 +1,9 @@
+/dist/
+.DS_Store
+/executables/
+/.build/
+/node_modules/
+/src/frontend/bundle.js
+/src/frontend/settings-bundle.js
+/.tiny-types/
+/coverage/

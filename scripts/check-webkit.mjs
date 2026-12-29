@@ -1,0 +1,196 @@
+import { execFile } from "node:child_process";
+import { once } from "node:events";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, copyFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
+import { buildSync } from "esbuild";
+
+// Use the shipping frontend and launcher with an isolated, synthetic backend.
+// No accounts, keychain, mail helper, or external image server are involved.
+const run = promisify(execFile);
+const cwd = mkdtempSync(join(tmpdir(),"tiny-webkit-"));
+const allowed = join(cwd,"allowed");
+const result = join(cwd,"result");
+let before=0, after=0;
+const server = createServer((req,res)=>{
+  if (existsSync(allowed)) after++; else before++;
+  res.writeHead(204,{"Cache-Control":"no-store"}).end();
+});
+try {
+  server.listen(0,"127.0.0.1");
+  await once(server,"listening");
+  const url = "http://127.0.0.1:"+server.address().port+"/image";
+  const config = JSON.parse(readFileSync("tinyjs.json","utf8"));
+  delete config.frontend;
+  delete config.icon;
+  config.name="mail-check";
+  config.id="org.tinymail.webkitcheck";
+  config.title="Mail Check";
+  config.api.origins["file://*"].push("probe","allow","report");
+  writeFileSync(join(cwd,"tinyjs.json"),JSON.stringify(config));
+  for (const dir of ["src/backend","src/frontend"]) mkdirSync(join(cwd,dir),{recursive:true});
+  for (const file of ["index.html","style.css","settings.html","settings.css"]) copyFileSync("src/frontend/"+file,join(cwd,"src/frontend",file));
+  buildSync({bundle:true,format:"esm",outfile:join(cwd,"src/backend/main.js"),
+    stdin:{resolveDir:process.cwd(),contents:`
+    import { publicApi } from "./src/backend/public-api.ts";
+    let app, draft, calls=0, seen=0, opened=0, prefs={theme:"dark",notifications:true,autoRead:true},layout={theme:"dark",sidebar:200,list:300};
+    const mark=(path,value)=>tjs.writeFile(path,new TextEncoder().encode(value));
+    const address="box@example.invalid";
+    export function init(instance) {
+      app=instance;
+      app.menu.set([{role:"app",items:[{id:"settings",label:"Настройки…",key:","}]}]);
+    }
+    const handlers={
+      preferences:()=>prefs,
+      openSettings(){
+        opened++;
+        app.win.open("settings",{page:"settings.html",title:"Настройки",size:"640x480",minSize:"540x410"});
+      },
+      savePreferences(input){
+        prefs=input;
+        app.push("preferences",prefs);
+        return true;
+      },
+      appearance:()=>layout,
+      saveAppearance(input){ layout=input;return true; },
+      status:()=>[{address,folders:[{name:"INBOX"},{name:"Trash"}]}],
+      beginDraft:()=>"test-id",
+      saveDraft:input=>{ draft=input; },
+      endDraft:()=>{},
+      listDrafts:()=>draft?[{...draft,updated:1}]:[],
+      resumeDraft:()=>draft,
+      change(input){
+        if(input.source.uid===1 && input.unread===false) seen++;
+        else calls++;
+        return {outcome:"confirmed"};
+      },
+      notifications:()=>"granted",
+      page:({folder})=>({messages:[{account:address,folder,uid:1,validity:1,
+        sender:"Test",subject:"Test",address,preview:"Test",date:1,unread:seen===0}],next:0,validity:1}),
+      read:()=>({text:"Test",remote:true,html:'<p>Test</p><img src="${url}"><script>tiny.api.call("probe")</script>'}),
+      probe(){ calls++; },
+      allow:()=>mark(${JSON.stringify(allowed)},"ok"),
+      async report(status,app,meta){
+        const ids=await app.win.windows();
+        if(status==="ok" && (seen!==1 || opened!==2 || ids.filter(id=>id==="settings").length!==1)) status="window/read counts";
+        if(!app.badge("12") || !app.badge("")) status="Dock badge";
+        await mark(${JSON.stringify(result)},JSON.stringify({status,calls,window:meta.window,origin:meta.origin}));
+        app.quit();
+      }
+    };
+    export const api={...publicApi(handlers),probe:handlers.probe,allow:handlers.allow,report:handlers.report};
+  `}});
+  writeFileSync(join(cwd,"src/frontend/child.js"),`
+    if (window.tiny?.api) tiny.api.call("probe");
+    parent.postMessage(window.tiny?.api ? "bridge" : "isolated","*");
+  `);
+  writeFileSync(join(cwd,"src/frontend/child.html"),'<script src="child.js"></script>');
+  buildSync({entryPoints:["src/frontend/settings.tsx"],bundle:true,outfile:join(cwd,"src/frontend/settings-bundle.js"),
+    footer:{js:`
+      (async()=>{
+        if (await tiny.api.call("appearance").then(()=>true,()=>false)) throw Error("settings scope");
+        const theme=document.querySelector("#theme");
+        for(let i=0;i<80 && (theme.disabled || !document.querySelector("#account-list button"));i++) {
+          await new Promise(resolve=>setTimeout(resolve,40));
+        }
+        document.querySelector("#accounts-tab").click();
+        document.querySelector("#replace").click();
+        await Promise.resolve();
+        if (!document.querySelector("#email").readOnly || !document.querySelector("dialog").open) return;
+        document.querySelector("#cancel").click();
+        document.querySelector("#general-tab").click();
+        theme.value="light";
+        theme.dispatchEvent(new Event("change",{bubbles:true}));
+      })();
+    `}});
+  buildSync({entryPoints:["src/frontend/app.tsx"],bundle:true,outfile:join(cwd,"src/frontend/bundle.js"),
+    footer:{js:`
+      (async()=>{
+        const pause = ms => new Promise(resolve=>setTimeout(resolve,ms));
+        const wait = async (check,label)=>{
+          for(let i=0;i<100;i++){ if(check()) return; await pause(40); }
+          throw Error(label);
+        };
+        if (await tiny.api.call("savePreferences",{}).then(()=>true,()=>false)) throw Error("main scope");
+        const frame=document.querySelector("#email-html");
+        let loaded=false;
+        frame.addEventListener("load",()=>{ if(frame.srcdoc.includes("<img")) loaded=true; });
+        await wait(()=>document.querySelector(".row"),"rows");
+        await wait(()=>!frame.hidden && frame.srcdoc.includes("<img"),"automatic HTML preview");
+        await wait(()=>document.querySelector(".row:not(.unread)"),"automatic mark read");
+        const list=document.querySelector("#list");
+        list.focus();
+        if(document.activeElement!==list || getComputedStyle(list).outlineStyle!=="none") throw Error("list focus outline");
+        const sidebar=document.querySelector("#sidebar");
+        const split=document.querySelector("#split-sidebar");
+        await wait(()=>sidebar.offsetWidth===200 && document.documentElement.style.colorScheme==="dark","appearance");
+        split.dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowRight",bubbles:true}));
+        if(sidebar.offsetWidth!==210) throw Error("resize");
+        await pause(120);
+        const saved=await tiny.api.call("appearance");
+        if(saved.sidebar!==210 || saved.list!==300) throw Error("saved widths");
+        const search=document.querySelector("#search");
+        const box=document.querySelector("#search-box").getBoundingClientRect();
+        if (box.width<120 || box.top>85 || window.innerWidth-box.right>24) throw Error("search position");
+        search.focus();
+        search.value="Test";
+        search.dispatchEvent(new Event("input"));
+        await wait(()=>document.querySelector(".row small:not([hidden])"),"search results");
+        if(document.querySelector("#search-options").hidden) throw Error("search scope");
+        document.querySelector("#clear-search").click();
+        await wait(()=>document.querySelector(".row:not(.result)"),"exit search");
+        loaded=false;
+        document.querySelector(".row").click();
+        await wait(()=>loaded,"message load");
+        if(frame.getAttribute("sandbox")!=="" || frame.contentDocument) throw Error("sandbox");
+        const child=document.createElement("iframe");
+        let reply;
+        window.addEventListener("message",e=>{ if(e.source===child.contentWindow) reply=e.data; });
+        child.src="child.html";
+        document.body.append(child);
+        await wait(()=>reply,"child load");
+        if(reply!=="isolated") throw Error("child bridge");
+        await pause(400);
+        const button=document.querySelector("#load-images");
+        if(button.hidden) throw Error("image control");
+        await tiny.api.call("allow");
+        button.click();
+        await pause(900);
+        const $=selector=>document.querySelector(selector);
+        $("#trash").click();
+        await wait(()=>!$("#undo-bar").hidden && !$(".row"),"queued trash");
+        $("#undo-delete").click();
+        await wait(()=>$("#undo-bar").hidden && $(".row"),"undo");
+        $("#new-message").click();
+        await wait(()=>$("#composer").open,"new draft");
+        $("#draft").value="local test";
+        $("#draft").dispatchEvent(new Event("input",{bubbles:true}));
+        await wait(()=>$("#save-status").textContent.includes("Сохранено"),"autosave");
+        $("#save-close").click();
+        await wait(()=>!$("#composer").open,"save and close");
+        $("#local-drafts").click();
+        await wait(()=>$("#saved-items button"),"draft list");
+        $("#saved-items button").click();
+        await wait(()=>$("#composer").open && $("#draft").value==="local test","resume draft");
+        $("#save-close").click();
+        await wait(()=>!$("#composer").open,"close restored draft");
+        $("#settings").click();
+        await wait(()=>document.documentElement.style.colorScheme==="light","settings live theme");
+        await tiny.api.call("openSettings");
+        await pause(150);
+        return "ok";
+      })().catch(e=>e.message).then(status=>tiny.api.call("report",status));
+    `}});
+  await run("tinyjs",["build"],{cwd,timeout:60000});
+  // Launch in the foreground so WebKit reports a visible reading pane.
+  await run("open",["-W","-n",join(cwd,"dist/Mail Check.app")],{cwd,timeout:20000});
+  const data = JSON.parse(readFileSync(result,"utf8"));
+  if (data.status!=="ok" || data.calls || data.window!=="main" || data.origin!=="file://" || before || !after)
+    throw Error(JSON.stringify({data,before,after}));
+  console.log("WebKit OK: settings window, live theme, mark seen, autosave, resume, undo, isolated frame, requests before/after consent",before,after);
+} finally {
+  server.close();
+  rmSync(cwd,{recursive:true,force:true});
+}

@@ -1,0 +1,102 @@
+name: Tiny Mail
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Test and build (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+            runtime_sha: 37339ce24460466f492f6e959bbf5ee4231ca843a19dd73fccb1aa3be972348f
+          - runner: macos-15-intel
+            arch: x86_64
+            runtime_sha: eb1dc576539e508f371b1923bf71d8d849b8fa65485565830d70f18c6eee48c0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: imap/go.mod
+          cache-dependency-path: imap/go.sum
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+      - name: Check architecture and release version
+        run: |
+          test "$(uname -m)" = "${{ matrix.arch }}"
+          version=$(jq -er .version tinyjs.json)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            test "$GITHUB_REF_NAME" = "v$version"
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Install Tiny.js 0.67.0
+        working-directory: ${{ runner.temp }}
+        run: |
+          archive=tinyjs-macos-${{ matrix.arch }}.tar.gz
+          curl --retry 3 -fsSLO "https://github.com/tarwin/tinyjsapp/releases/download/v0.67.0/$archive"
+          echo "${{ matrix.runtime_sha }}  $archive" | shasum -a 256 -c -
+          tar -xzf "$archive"
+          echo "$RUNNER_TEMP/tinyjs" >> "$GITHUB_PATH"
+          echo "TJS=$RUNNER_TEMP/tinyjs/bin/tjs" >> "$GITHUB_ENV"
+      - run: npm ci --ignore-scripts
+      - run: make typecheck lint coverage build
+      - name: Verify and package the app
+        run: |
+          app='dist/Tiny Mail.app'
+          codesign --verify --deep --strict "$app"
+          for binary in MacOS/tiny-mail MacOS/tjs Helpers/mail-sync; do
+            lipo -verify_arch "${{ matrix.arch }}" "$app/Contents/$binary"
+          done
+          mkdir release
+          zip="Tiny-Mail-$VERSION-macos-${{ matrix.arch }}.zip"
+          ditto -c -k --norsrc --keepParent "$app" "release/$zip"
+          cd release
+          shasum -a 256 "$zip" > "$zip.sha256"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tiny-mail-${{ matrix.arch }}
+          path: release/*
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: tiny-mail-*
+          merge-multiple: true
+          path: release
+      - name: Publish both architectures
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        working-directory: release
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          for arch in arm64 x86_64; do
+            sha256sum -c "Tiny-Mail-$version-macos-$arch.zip.sha256"
+          done
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Tiny Mail $version" \
+            --generate-notes --notes "macOS 15 or later. Choose arm64 for Apple Silicon or x86_64 for Intel. Install with Homebrew using \`brew install --cask mikhail-angelov/tap/tiny-mail\`. The app is ad-hoc signed and has not been notarized by Apple." *.zip *.sha256

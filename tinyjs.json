@@ -1,0 +1,19 @@
+{
+  "name": "tiny-mail",
+  "title": "Tiny Mail",
+  "icon": "icon.png",
+  "size": "1160x760",
+  "id": "com.mikhailangelov.tinymail",
+  "version": "0.1.0",
+  "minTinyjsVersion": "0.67.0",
+  "popups": "deny",
+  "downloads": "deny",
+  "frontend": {
+    "build": "npm run bundle",
+    "dist": "src/frontend"
+  },
+  "api": {
+    "disable": ["*"],
+    "origins": { "file://*": ["openSettings", "preferences", "savePreferences", "resetWidths", "status", "appearance", "saveAppearance", "page", "read", "refresh", "connect", "startMicrosoft", "finishMicrosoft", "disconnect", "change", "changeMany", "link", "attachment", "beginDraft", "endDraft", "saveDraft", "listDrafts", "resumeDraft", "discardDraft", "pickFiles", "clearFiles", "submit", "notifications"] }
+  }
+}
