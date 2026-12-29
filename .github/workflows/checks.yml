@@ -62,7 +62,7 @@ jobs:
           app='dist/Tiny Mail.app'
           codesign --verify --deep --strict "$app"
           for binary in MacOS/tiny-mail MacOS/tjs Helpers/mail-sync; do
-            lipo -verify_arch "${{ matrix.arch }}" "$app/Contents/$binary"
+            lipo "$app/Contents/$binary" -verify_arch "${{ matrix.arch }}"
           done
           mkdir release
           zip="Tiny-Mail-$VERSION-macos-${{ matrix.arch }}.zip"
