@@ -13,18 +13,12 @@ permissions:
 jobs:
   build:
     name: Test and build (${{ matrix.arch }})
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'macos-15' || 'macos-15-intel' }}
     timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - runner: macos-15
-            arch: arm64
-            runtime_sha: 37339ce24460466f492f6e959bbf5ee4231ca843a19dd73fccb1aa3be972348f
-          - runner: macos-15-intel
-            arch: x86_64
-            runtime_sha: eb1dc576539e508f371b1923bf71d8d849b8fa65485565830d70f18c6eee48c0
+        arch: ${{ fromJSON(github.event_name == 'push' && github.ref_type == 'tag' && '["x86_64","arm64"]' || '["x86_64"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -51,25 +45,34 @@ jobs:
         run: |
           archive=tinyjs-macos-${{ matrix.arch }}.tar.gz
           curl --retry 3 -fsSLO "https://github.com/tarwin/tinyjsapp/releases/download/v0.67.0/$archive"
-          echo "${{ matrix.runtime_sha }}  $archive" | shasum -a 256 -c -
+          case "${{ matrix.arch }}" in
+            arm64)  sha=37339ce24460466f492f6e959bbf5ee4231ca843a19dd73fccb1aa3be972348f ;;
+            x86_64) sha=eb1dc576539e508f371b1923bf71d8d849b8fa65485565830d70f18c6eee48c0 ;;
+          esac
+          echo "$sha  $archive" | shasum -a 256 -c -
           tar -xzf "$archive"
           echo "$RUNNER_TEMP/tinyjs" >> "$GITHUB_PATH"
           echo "TJS=$RUNNER_TEMP/tinyjs/bin/tjs" >> "$GITHUB_ENV"
       - run: npm ci --ignore-scripts
       - run: make typecheck lint coverage build
-      - name: Verify and package the app
+      - name: Verify the app
         run: |
           app='dist/Tiny Mail.app'
           codesign --verify --deep --strict "$app"
           for binary in MacOS/tiny-mail MacOS/tjs Helpers/mail-sync; do
             lipo "$app/Contents/$binary" -verify_arch "${{ matrix.arch }}"
           done
+      - name: Package the release
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        run: |
+          app='dist/Tiny Mail.app'
           mkdir release
           zip="Tiny-Mail-$VERSION-macos-${{ matrix.arch }}.zip"
           ditto -c -k --norsrc --keepParent "$app" "release/$zip"
           cd release
           shasum -a 256 "$zip" > "$zip.sha256"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'push' && github.ref_type == 'tag'
         with:
           name: tiny-mail-${{ matrix.arch }}
           path: release/*
