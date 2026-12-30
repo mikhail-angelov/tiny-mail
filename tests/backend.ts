@@ -1,5 +1,6 @@
 import { Database } from "tjs:sqlite";
 import { publicApi } from "../src/backend/public-api.ts";
+import { diagnostics, failure } from "../src/backend/diagnostics.ts";
 import { createBackend } from "../src/backend/backend.ts";
 import { createCache } from "../src/backend/cache.ts";
 import { transport } from "../src/backend/worker.ts";
@@ -26,7 +27,8 @@ const app:MailApp = {
   menu:{set:menus=>{settingsKey=menus.find(m=>m.role==="app")?.items?.[0]?.key;}},
   win:{open:(id,opts)=>{if (opts?.page==="settings.html") windows.push(id);}},
   badge(label){badges.push(label);return true;},
-  paths:async()=>({cache:dir,data:dir+"/data",executables:null}),
+  info:async()=>({version:"test"}),
+  paths:async()=>({cache:dir,data:dir+"/data",logs:dir,executables:null}),
   setHideOnClose(){}, setTitle(){}, show(){},
   push(name,data){ events.push({name,data}); },
   store:{
@@ -84,6 +86,15 @@ try {
         case "disconnect":return reply();
       }
     },emit);
+  const log = diagnostics(dir,"test");
+  const path = dir+"/events.log";
+  await tjs.writeFile(path,new Uint8Array(512*1024));
+  await Promise.all([log("sync","offline",15),log("sync","recovered",32)]);
+  const lines = new TextDecoder().decode(await tjs.readFile(path)).trim().split("\n");
+  check(lines.length===2 && lines[0]?.includes('"offline"') && lines[1]?.includes('"recovered"'),"log order");
+  check((await tjs.stat(path+".1")).size===512*1024 && ((await tjs.stat(path)).mode & 0o777)===0o600,"private rotated log");
+  check(failure([{error:address}])==="unknown" && failure({error:"login"})==="login","allowlisted errors");
+  await diagnostics(dir+"/missing","test")("startup","ready");
   const {init,commands:api,onNavigate,onNotificationClick,onMenu} = createBackend({openCache:async()=>cache,createWorker});
   const waiting = api.status();
   await init(app);
@@ -201,6 +212,10 @@ try {
   check((await api.read(source)).error==="expired","removed account still reachable");
   const online=createBackend({openCache:async()=>{throw new Error("broken");},createWorker});
   await online.init(app);
+  const history = new TextDecoder().decode(await tjs.readFile(path));
+  check(history.includes('"operation":"cache","status":"local"') &&
+    history.includes('"operation":"startup","status":"ready"'),"cache fallback recorded");
+  check(!history.includes(address) && !history.includes("fake") && !history.includes(header.subject),"no mail or secrets in log");
   check(!(await online.commands.connect({address,password:"fake"})).error,"online connection without SQLite");
   const live=await online.commands.page(query);
   check(!live.error && live.messages[0]?.uid===newest,"live inbox without SQLite");

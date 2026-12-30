@@ -205,9 +205,10 @@ try {
   await brokenSocket(dir);
   await localBridge(dir);
   const {init,commands:api}=createBackend({openCache,createWorker:worker});
-  const status = api.status();
+  const pending = Promise.allSettled([api.status(),api.notifications({enable:false})]);
   await init({
-    paths:async()=>({data:dir+"/data",cache:dir+"/startup",executables:null}),
+    info:async()=>({version:"test"}),
+    paths:async()=>({data:dir+"/data",cache:dir+"/startup",logs:dir,executables:null}),
     menu:{set(){}},win:{open(){}},badge:()=>true,setHideOnClose(){},
     store:{get:fail,set:fail},
     secrets:{get:fail,set:fail,delete:fail},
@@ -215,7 +216,9 @@ try {
     permissions:{check:fail,request:fail},shell:{open:fail},
     push:fail,setTitle:fail,show:fail,notify:fail
   });
-  const result = await Promise.allSettled([status,api.notifications({enable:false})]);
+  const result = await pending;
+  const startupLog=new TextDecoder().decode(await tjs.readFile(dir+"/events.log"));
+  assert(startupLog.includes('"operation":"startup","status":"exception"'));
   assert(result.every(r=>r.status==="rejected" && r.reason.message==="local"));
   console.log("Isolated in-memory SQLite, file migration, reopen, rollback, helper socket and loopback IMAP OK");
 } finally {

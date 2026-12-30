@@ -7,6 +7,13 @@ build: helper
 	cp THIRD_PARTY_NOTICES.md "dist/Tiny Mail.app/Contents/Resources/"
 	codesign --force --sign - "dist/Tiny Mail.app"
 
+.PHONY: install logs
+install: build
+	sh scripts/install.sh
+
+logs:
+	tail -n 50 -F "$(HOME)/Library/Logs/com.mikhailangelov.tinymail/events.log"
+
 helper:
 	mkdir -p executables
 	cd imap && go build -trimpath -ldflags="-s -w" -o ../executables/mail-sync .

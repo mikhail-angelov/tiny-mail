@@ -1,9 +1,11 @@
+import type { diagnostics } from "./diagnostics.ts";
 import type { Account, Accounts, Cache, FetchPage, Publish, Sync } from "./state.ts";
 import type { Message, Page, Result } from "../shared/contract.ts";
 import type { Listing, Send, WorkerEvent } from "./protocol.ts";
 
 interface Dependencies {
   accounts:Accounts;
+  log?:ReturnType<typeof diagnostics>;
   send:Send<"folders"|"login">;
   secrets:Pick<TinySecrets,"get">;
   cache:Pick<Cache,"folders">;
@@ -32,7 +34,7 @@ function incoming(a:Account,page:Page) {
   return page.messages.filter(m=>m.unread && m.uid>previous).sort((a,b)=>b.uid-a.uid);
 }
 
-export function synchronizer({accounts,send,secrets,cache,fetchPage,publish,notifyIncoming}:Dependencies) {
+export function synchronizer({accounts,send,secrets,cache,fetchPage,publish,notifyIncoming,log}:Dependencies) {
   function event(message:WorkerEvent) {
     for (const address of message.event==="stopped" ? accounts.keys() : [message.account]) {
       const a = accounts.get(address);
@@ -84,6 +86,8 @@ export function synchronizer({accounts,send,secrets,cache,fetchPage,publish,noti
     clearTimeout(a.timer);
     a.busy=true;
     const session=a.session;
+    const previousError=a.error;
+    const start=Date.now();
     publish();
     try {
       if (login || !a.connected || relist) {
@@ -97,12 +101,13 @@ export function synchronizer({accounts,send,secrets,cache,fetchPage,publish,noti
         a.idle=data.idle;
         a.folders=data.folders;
         try { cache.folders(address,data.folders); }
-        catch { /* Keep the live listing and continue with INBOX. */ }
+        catch { void log?.("cache","local"); }
       }
       const result = await fetchPage({address,folder:"INBOX",query:"",filter:""});
       if (session!==a.session) return {error:"offline"};
       a.error=result.error;
       if (result.error) return result;
+      if (result.cacheError) void log?.("cache","local");
       a.idle=result.idle ?? a.idle;
       a.updated=Date.now();
       a.attempt=0;
@@ -112,7 +117,14 @@ export function synchronizer({accounts,send,secrets,cache,fetchPage,publish,noti
     } catch {
       a.error="local";
       return {error:a.error};
-    } finally { finish(a,address); }
+    } finally {
+      if (session===a.session) {
+        const ms=Date.now()-start;
+        if (a.error) void log?.("sync",a.error,ms);
+        else if (previousError || ms>=5000) void log?.("sync",previousError?"recovered":"slow",ms);
+      }
+      finish(a,address);
+    }
   };
   return {sync,event};
 }

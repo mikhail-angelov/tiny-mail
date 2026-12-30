@@ -55,10 +55,19 @@ Install the Xcode command line tools, Go as specified in [imap/go.mod](imap/go.m
 npm ci --ignore-scripts
 make test
 make release-check
-open "dist/Tiny Mail.app"
+make install
+open "/Applications/Tiny Mail.app"
 ```
 
+Quit Tiny Mail with Command-Q before switching copies. `make install` builds locally, verifies the staged app signature and installs it in `/Applications`. It keeps your accounts, cache and drafts. Use either this installation or Homebrew to manage the app at that path.
+
 The WebKit check opens a temporary test window and needs an active macOS desktop. Tests run with synthetic messages and local servers. Runtime dependency notices are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+## Local diagnostics
+
+Run `make logs` after launching Tiny Mail to follow the latest 50 events and new entries. For an incident, note the time and check `~/Library/Logs/com.mikhailangelov.tinymail/events.log` and the previous file `events.log.1`. Each file is limited to 512 KiB.
+
+Each JSON line records a UTC timestamp, app version, random session ID, operation, status and, when available, duration in milliseconds. Look for startup failures, local database errors, helper disconnects, sync failures and recovery, failed commands and operations taking at least five seconds. The logger excludes message content, addresses, URLs, credentials, command arguments and raw error text. Logs stay on this Mac.
 
 ## Releases
 

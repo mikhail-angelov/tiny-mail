@@ -1,3 +1,4 @@
+import { diagnostics, failure } from "./diagnostics.ts";
 import { microsoftAuth } from "./microsoft.ts";
 import { appearance, preferences } from "./appearance.ts";
 import { confirmedStore } from "./store.ts";
@@ -30,6 +31,7 @@ interface Dependencies {
 export function createBackend({openCache,createWorker}:Dependencies) {
   const accounts:Accounts = new Map();
   let app:MailApp;
+  let log:ReturnType<typeof diagnostics>;
   let store:MailApp["store"];
   let prefs:Preferences={theme:"system",autoRead:true,notifications:true};
   const tr=(ru:string,en:string)=>prefs.language==="en"?en:ru;
@@ -96,7 +98,7 @@ export function createBackend({openCache,createWorker}:Dependencies) {
     const oldest = notificationTargets.keys().next().value;
     if (notificationTargets.size > 32 && oldest) notificationTargets.delete(oldest);
     app.notify(fresh.length === 1 ? newest.sender : tr("Новых писем — ","New messages — ") + fresh.length,
-      newest.subject, { id, sound: true }).catch(() => {});
+      newest.subject, { id, sound: true }).catch(() => log("notify","exception"));
   }
 
   function onNotificationClick(id:string) {
@@ -115,7 +117,11 @@ export function createBackend({openCache,createWorker}:Dependencies) {
   async function init(instance:MailApp) {
     app = instance;
     store=confirmedStore(instance.store);
+    const started = Date.now();
     const ok = await ready.start(async () => {
+      const {cache:directory,data,logs} = await app.paths();
+      const info = await app.info().catch(()=>({version:"unknown"}));
+      log = diagnostics(logs,info.version);
       app.setHideOnClose(true);
       const initial=preferences(await store.get("preferences"));
       const oldLayout=appearance(await store.get("appearance"));
@@ -123,14 +129,18 @@ export function createBackend({openCache,createWorker}:Dependencies) {
       const language=locale && !(locale.system[0] ?? locale.language).toLowerCase().startsWith("ru")?"en":"ru";
       prefs={language,...(initial ?? {...prefs,theme:oldLayout?.theme ?? "system"})};
       setMenu();
-      const {cache:directory,data} = await app.paths();
       saved=await openDraftStore(data).catch(()=>undefined);
+      if (!saved) void log("drafts","local");
       try { cache = await openCache(directory); }
-      catch { cache = unavailableCache(); }
+      catch { void log("cache","local"); cache = unavailableCache(); }
       try {
-        send = createWorker(app,data => service.event(data));
+        send = createWorker(app,data => {
+          if (data.event==="stopped") void log("helper","offline");
+          if (data.event==="offline") void log("sync","offline");
+          service.event(data);
+        });
         auth = microsoftAuth(app.secrets,(credentials,secret)=>manager.connect(credentials,secret));
-        const service = synchronizer({accounts,send,secrets:auth,cache,fetchPage,publish,notifyIncoming});
+        const service = synchronizer({accounts,send,secrets:auth,cache,fetchPage,publish,notifyIncoming,log});
         sync = service.sync;
         manager = accountManager({store,secrets:app.secrets,accounts,send,sync,publish,
           cache:{folders:cache.folders,forget(address) {
@@ -147,6 +157,7 @@ export function createBackend({openCache,createWorker}:Dependencies) {
         throw error;
       }
     });
+    await log?.("startup",ok?"ready":"exception",Date.now()-started);
     if (ok) for (const address of accounts.keys()) sync(address);
   }
 
@@ -270,7 +281,17 @@ export function createBackend({openCache,createWorker}:Dependencies) {
   function whenReady<K extends keyof Methods>(key:K) {
     return async (input:Methods[K]["input"])=>{
       await ready.wait();
-      return handlers[key](input);
+      const start = Date.now();
+      try {
+        const result = await handlers[key](input);
+        const ms = Date.now()-start;
+        const problem = result===false && key!=="link" ? "local" : failure(result);
+        if (problem || ms>=5000) void log(key,problem ?? "slow",ms);
+        return result;
+      } catch (error) {
+        void log?.(key,"exception",Date.now()-start);
+        throw error;
+      }
     };
   }
 

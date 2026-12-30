@@ -25,7 +25,8 @@ export interface MailApp extends Pick<TinyApp,
   system?:Pick<TinyApp["system"],"locale">;
   menu:Pick<TinyApp["menu"],"set">;
   win:Pick<TinyApp["win"],"open">;
-  paths:()=>Promise<{executables:string|null;cache:string;data:string}>;
+  info:()=>Promise<{version:string}>;
+  paths:()=>Promise<{executables:string|null;cache:string;data:string;logs:string}>;
   dialog:Pick<TinyApp["dialog"],"saveFile"|"openFiles"|"confirm">;
   store:Pick<TinyApp["store"],"get"|"set">;
   permissions:Pick<TinyApp["permissions"],"check"|"request">;
