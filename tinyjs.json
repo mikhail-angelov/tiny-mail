@@ -4,7 +4,7 @@
   "icon": "icon.png",
   "size": "1160x760",
   "id": "com.mikhailangelov.tinymail",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "minTinyjsVersion": "0.67.0",
   "popups": "deny",
   "downloads": "deny",

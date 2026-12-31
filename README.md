@@ -79,4 +79,4 @@ Each JSON line records a UTC timestamp, app version, random session ID, operatio
 
 Pushes to `main`, pull requests and manual runs check types, lint, run tests with coverage, and build and verify the Intel app.
 
-To release, update the version in `tinyjs.json` and push its matching `vX.Y.Z` tag. GitHub Actions runs the same checks on Intel and Apple Silicon, then publishes both ZIPs and their checksums together. The [Homebrew tap](https://github.com/mikhail-angelov/homebrew-tap) checks for new stable releases automatically. Its Tiny Mail workflow can also be run manually after publication.
+To release, update the version in `tinyjs.json` and push its matching `vX.Y.Z` tag. GitHub Actions runs the same checks on Intel and Apple Silicon, then publishes both ZIPs and their checksums together. After publication, the `publish-homebrew` job updates both checksums and pushes the cask to the [Homebrew tap](https://github.com/mikhail-angelov/homebrew-tap). Set the Actions secret `HOMEBREW_TAP_TOKEN` to a fine-grained token with Contents read and write access only to that repository.
