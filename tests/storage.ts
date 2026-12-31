@@ -84,7 +84,10 @@ async function localBridge(dir:string) {
   await tjs.chmod(exe,0o700);
   const totals:number[]=[];
   const request=worker({paths:async()=>({executables:dir})},event=>{
-    if (event.event==="unseen") totals.push(event.count);
+    if (event.event==="counts") {
+      const inbox=event.folders.find(f=>f.name==="INBOX");
+      if (inbox?.unseen!==undefined) totals.push(inbox.unseen);
+    }
   });
   const address="test", folder="INBOX";
   const listing=await request({op:"login",address,password:"local"});
@@ -179,6 +182,7 @@ try {
   const restored=await openDraftStore(dir);
   assert(restored.read("first").body==="edited" && restored.list().length===2);
   restored.forget("one");
+  assert(restored.count(()=>true)===1 && restored.count(()=>false)===0);
   assert(restored.list().length===1 && restored.read("second").attachments[0]==="notes.txt");
   const attempt={...item,draft:"second",address:"two",forward:null,fileIDs:[]};
   assert(restored.beginAttempt(attempt)==="started");
@@ -209,7 +213,7 @@ try {
   await init({
     info:async()=>({version:"test"}),
     paths:async()=>({data:dir+"/data",cache:dir+"/startup",logs:dir,executables:null}),
-    menu:{set(){}},win:{open(){}},badge:()=>true,setHideOnClose(){},
+    menu:{set(){}},win:{open(){},close(){}},badge:()=>true,setHideOnClose(){},
     store:{get:fail,set:fail},
     secrets:{get:fail,set:fail,delete:fail},
     dialog:{openFiles:fail,saveFile:fail,confirm:fail},

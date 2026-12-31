@@ -55,7 +55,7 @@ function Guide({settings,host}:{settings:SettingsService;host:ReturnType<typeof 
   </section>;
 }
 
-export function Login({settings,address,close}:{settings:SettingsService;address:string;close:(connected?:string)=>void}) {
+export function Login({settings,address,adding,close}:{settings:SettingsService;address:string;adding:boolean;close:(connected?:string)=>void}) {
   const dialog=useRef<HTMLDialogElement>(null);
   const email=useRef<HTMLInputElement>(null);
   const credential=useRef<HTMLInputElement>(null);
@@ -86,7 +86,7 @@ export function Login({settings,address,close}:{settings:SettingsService;address
         }
         setDevice(undefined);
       } else if (microsoft) {
-        const start=await settings.startMicrosoft(value,credential.current?.value ?? "");
+        const start=await settings.startMicrosoft(value,credential.current?.value ?? "",!adding);
         if (start.error) setError(errors[start.error]);
         else setDevice(start);
         return;
@@ -94,7 +94,7 @@ export function Login({settings,address,close}:{settings:SettingsService;address
         if (!credential.current) return;
         const password=credential.current.value;
         credential.current.value="";
-        result=(await settings.connect({address:value,password})).result;
+        result=(await settings.connect({address:value,password,replace:!adding})).result;
       }
       if (!dialog.current?.open) return;
       if (result.error) { setError(errors[result.error]); return; }
@@ -105,7 +105,7 @@ export function Login({settings,address,close}:{settings:SettingsService;address
 
   return <dialog ref={dialog} onClose={()=>close()} aria-labelledby="login-title">
     <form onSubmit={submit}>
-      <h1 id="login-title">{!address?t("Подключить почту"):microsoft?t("Повторный вход в Microsoft"):t("Обновить пароль")}</h1>
+      <h1 id="login-title">{adding?t("Подключить почту"):microsoft?t("Повторный вход в Microsoft"):t("Обновить пароль")}</h1>
       <label>{t("Адрес")}<input ref={email} id="email" type="email" autoComplete="username" required defaultValue={address}
         onInput={e=>{setHost(provider(e.currentTarget.value));setError("");}} readOnly={!!address || busy || !!device}/></label>
       {!device && <Guide settings={settings} host={host}/>}
@@ -121,7 +121,7 @@ export function Login({settings,address,close}:{settings:SettingsService;address
       </div> : <p>{microsoft?t("Токен Microsoft"):t("Пароль приложения")} {t("сохранится в Связке ключей macOS.")}</p>}
       <p id="error" role="alert">{busy?t("Проверка подключения…"):error}</p>
       <div class="line"><button type="button" id="cancel" onClick={()=>dialog.current?.close()}>{t("Отмена")}</button>
-        <button type="submit" disabled={busy}>{device?t("Проверить вход"):microsoft?t("Получить код"):address?t("Обновить"):t("Подключить")}</button>
+        <button type="submit" disabled={busy}>{device?t("Проверить вход"):microsoft?t("Получить код"):adding?t("Подключить"):t("Обновить")}</button>
       </div>
     </form>
   </dialog>;

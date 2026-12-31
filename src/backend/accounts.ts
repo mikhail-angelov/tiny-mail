@@ -73,13 +73,15 @@ export function accountManager({store, secrets, cache, accounts, send, sync, pub
       if (!a.removing && a.pending) sync(address,{relist:a.pending.relist});
     }
   }
-  async function connect({address,password}:Credentials, microsoftSecret?:string):Promise<Result<{syncError?:MailError|undefined}>> {
+  async function connect({address,password,replace}:Credentials, microsoftSecret?:string):Promise<Result<{syncError?:MailError|undefined}>> {
     if (typeof address !== "string" || !address.trim() || typeof password !== "string" || !password) return {error:"login"};
     address = address.trim().toLowerCase();
     if ((provider(address)==="microsoft")!==!!microsoftSecret) return {error:"provider"};
     const secret=microsoftSecret ?? password;
     const existing = accounts.get(address);
     if (changing || records.pending || existing?.busy || existing?.sending) return {error:"busy"};
+    if (existing && replace!==true) return {error:"alreadyConnected"};
+    if (!existing && replace===true) return {error:"expired"};
     changing = true;
     if (existing) {
       pause(existing);

@@ -24,15 +24,104 @@ type message struct {
 	Preview string   `json:"preview"`
 }
 
+// Ask for counters with LIST where available. Older servers can pipeline
+// STATUS without selecting folders or downloading messages.
+var folderStatus = imap.StatusOptions{NumUnseen: true, NumMessages: true}
+
+func loadCounts(c *imapclient.Client, boxes []*imap.ListData) {
+	type pending struct {
+		box *imap.ListData
+		cmd *imapclient.StatusCommand
+	}
+	for batch := range slices.Chunk(boxes, 12) {
+		var requests []pending
+		for _, b := range batch {
+			if b.Status != nil || slices.Contains(b.Attrs, imap.MailboxAttrNoSelect) || slices.Contains(b.Attrs, imap.MailboxAttrNonExistent) {
+				continue
+			}
+			requests = append(requests, pending{b, c.Status(b.Mailbox, &folderStatus)})
+		}
+		for _, r := range requests {
+			if status, err := r.cmd.Wait(); err == nil {
+				r.box.Status = status
+			}
+		}
+	}
+}
+
+func folderCounts(b *imap.ListData) result {
+	row := result{"name": b.Mailbox}
+	if s := b.Status; s != nil {
+		if s.NumUnseen != nil {
+			row["unseen"] = *s.NumUnseen
+		}
+		if s.NumMessages != nil {
+			row["total"] = *s.NumMessages
+		}
+	}
+	return row
+}
+
+// The Flagged favorite searches INBOX, not every provider label.
+func countFlagged(c *imapclient.Client) (uint32, error) {
+	countOnly := c.Caps().Has(imap.CapESearch)
+	matches, err := c.Search(&imap.SearchCriteria{Flag: []imap.Flag{imap.FlagFlagged}}, &imap.SearchOptions{ReturnCount: countOnly}).Wait()
+	if err != nil {
+		return 0, err
+	}
+	if countOnly {
+		return matches.Count, nil
+	}
+	ranges, _ := matches.All.(imap.SeqSet)
+	var n uint32
+	for _, r := range ranges {
+		n += r.Stop - r.Start + 1
+	}
+	return n, nil
+}
+
+func changedCounts(c *imapclient.Client, q request) []result {
+	firstPage := q.Op == "page" && q.Before == 0 && q.Query == "" && !q.HeadersOnly
+	if !firstPage && !q.writesMailbox() {
+		return nil
+	}
+	boxes := []*imap.ListData{{Mailbox: q.Folder}}
+	if q.Op == "move" && q.Destination != q.Folder {
+		boxes = append(boxes, &imap.ListData{Mailbox: q.Destination})
+	}
+	loadCounts(c, boxes)
+	var rows []result
+	for _, b := range boxes {
+		row := folderCounts(b)
+		if b.Mailbox == "INBOX" && (firstPage || q.Op == "move") {
+			if count, err := countFlagged(c); err == nil {
+				row["flagged"] = count
+			}
+		}
+		if len(row) > 1 {
+			rows = append(rows, row)
+		}
+	}
+	return rows
+}
+
 func folders(c *imapclient.Client) result {
 	options := &imap.ListOptions{ReturnSpecialUse: c.Caps().Has(imap.CapSpecialUse)}
+	if c.Caps().Has(imap.CapListStatus) {
+		options.ReturnStatus = &folderStatus
+	}
 	boxes, err := c.List("", "*", options).Collect()
+	if err != nil && options.ReturnStatus != nil {
+		options.ReturnStatus = nil
+		boxes, err = c.List("", "*", options).Collect()
+	}
 	if err != nil && options.ReturnSpecialUse {
 		boxes, err = c.List("", "*", nil).Collect()
 	}
 	if err != nil {
 		return result{"error": "folders"}
 	}
+	loadCounts(c, boxes)
 	list := []result{}
 	for _, b := range boxes {
 		sep := ""
@@ -43,7 +132,9 @@ func folders(c *imapclient.Client) result {
 		if strings.EqualFold(name, "INBOX") {
 			name = "INBOX"
 		}
-		list = append(list, result{"name": name, "sep": sep, "attrs": b.Attrs})
+		row := folderCounts(b)
+		row["name"], row["sep"], row["attrs"] = name, sep, b.Attrs
+		list = append(list, row)
 	}
 	return result{"folders": list}
 }
@@ -55,12 +146,35 @@ func structure(q request) *imap.FetchItemBodyStructure {
 	return &imap.FetchItemBodyStructure{Extended: provider(q.Address) != "mail.ru"}
 }
 
+var errUnverifiedPart = fmt.Errorf("incomplete MIME part metadata")
+
+const mimeHeaderLimit = 8192
+
+// A missing/truncated section cannot establish that the part is a body.
+// An absent Content-Disposition is valid only after the complete header.
+func parseDisposition(raw []byte) (*imap.BodyStructureDisposition, bool) {
+	h, err := textproto.NewReader(bufio.NewReader(bytes.NewReader(raw))).ReadMIMEHeader()
+	complete := err == nil && len(raw) < mimeHeaderLimit
+	fields := h.Values("Content-Disposition")
+	if len(fields) == 0 {
+		return nil, complete
+	}
+	// Keep an explicit file classification for ordinary previews and downloads
+	// even if a later header was cut off. MCP still requires a complete section.
+	value, params, err := mime.ParseMediaType(fields[0])
+	if err != nil {
+		return nil, false
+	}
+	d := &imap.BodyStructureDisposition{Value: value, Params: params}
+	return d, complete && len(fields) == 1 && (value == "attachment" || value == "inline")
+}
+
 // BODY omits Content-Disposition. Recover it from bounded MIME headers
 // before choosing previews or attachments. Batch equal paths across UIDs.
-func dispositions(c *imapclient.Client, items []*imapclient.FetchMessageBuffer, skip []imap.UID, previews bool) error {
+func dispositions(c *imapclient.Client, items []*imapclient.FetchMessageBuffer, skip []imap.UID, previews, strict bool) error {
 	type group struct {
 		section *imap.FetchItemBodySection
-		parts   map[imap.UID]*imap.BodyStructureSinglePart
+		parts   map[imap.UID]imap.BodyStructure
 		ids     imap.UIDSet
 	}
 	groups := make(map[string]*group)
@@ -70,21 +184,21 @@ func dispositions(c *imapclient.Client, items []*imapclient.FetchMessageBuffer, 
 		}
 		item.BodyStructure.Walk(func(path []int, b imap.BodyStructure) bool {
 			part, ok := b.(*imap.BodyStructureSinglePart)
-			if !ok {
+			if !ok && (!strict || len(path) == 0) {
 				return true
 			}
-			if previews && (part.Filename() != "" || (part.MediaType() != "text/plain" && part.MediaType() != "text/html")) {
+			if ok && (previews || strict) && (part.Filename() != "" || (part.MediaType() != "text/plain" && part.MediaType() != "text/html")) {
 				return false
 			}
 			key := fmt.Sprint(path)
 			g := groups[key]
 			if g == nil {
-				g = &group{section: &imap.FetchItemBodySection{Peek: true, Part: slices.Clone(path), Specifier: imap.PartSpecifierMIME, Partial: &imap.SectionPartial{Size: 8192}}, parts: make(map[imap.UID]*imap.BodyStructureSinglePart)}
+				g = &group{section: &imap.FetchItemBodySection{Peek: true, Part: slices.Clone(path), Specifier: imap.PartSpecifierMIME, Partial: &imap.SectionPartial{Size: mimeHeaderLimit}}, parts: make(map[imap.UID]imap.BodyStructure)}
 				groups[key] = g
 			}
 			g.ids.AddNum(item.UID)
-			g.parts[item.UID] = part
-			return false
+			g.parts[item.UID] = b
+			return !ok
 		})
 	}
 	for _, g := range groups {
@@ -97,12 +211,22 @@ func dispositions(c *imapclient.Client, items []*imapclient.FetchMessageBuffer, 
 			if part == nil {
 				continue
 			}
-			raw := row.FindBodySection(g.section)
-			h, _ := textproto.NewReader(bufio.NewReader(bytes.NewReader(raw))).ReadMIMEHeader()
-			value, params, err := mime.ParseMediaType(h.Get("Content-Disposition"))
-			if err == nil {
-				part.Extended = &imap.BodyStructureSinglePartExt{Disposition: &imap.BodyStructureDisposition{Value: value, Params: params}}
+			disposition, complete := parseDisposition(row.FindBodySection(g.section))
+			if complete {
+				delete(g.parts, row.UID)
 			}
+			if disposition == nil {
+				continue
+			}
+			switch p := part.(type) {
+			case *imap.BodyStructureSinglePart:
+				p.Extended = &imap.BodyStructureSinglePartExt{Disposition: disposition}
+			case *imap.BodyStructureMultiPart:
+				p.Extended = &imap.BodyStructureMultiPartExt{Disposition: disposition}
+			}
+		}
+		if strict && len(g.parts) > 0 {
+			return errUnverifiedPart
 		}
 	}
 	return nil
@@ -112,7 +236,7 @@ func messageParts(c *imapclient.Client, q request, envelope bool) ([]*imapclient
 	options := &imap.FetchOptions{Envelope: envelope, BodyStructure: structure(q)}
 	items, err := c.Fetch(imap.UIDSetNum(q.UID), options).Collect()
 	if err == nil && !options.BodyStructure.Extended {
-		err = dispositions(c, items, nil, false)
+		err = dispositions(c, items, nil, false, q.TextOnly)
 	}
 	return items, err
 }
@@ -121,13 +245,16 @@ func execute(c *imapclient.Client, q request) result {
 	if q.Op == "login" || q.Op == "folders" {
 		return folders(c)
 	}
-	write := q.Op == "seen" || q.Op == "move"
+	write := q.writesMailbox()
 	box, err := c.Select(q.Folder, &imap.SelectOptions{ReadOnly: !write}).Wait()
 	if err != nil {
 		return result{"error": "inbox"}
 	}
 	if q.Validity != 0 && q.Validity != box.UIDValidity && (q.UID != 0 || q.Before != 0) {
 		return result{"error": "expired"}
+	}
+	if q.Op == "markFolderRead" {
+		return markFolderRead(c, box)
 	}
 	if write {
 		if box.ReadOnly || q.Validity == 0 || q.UID == 0 {
@@ -154,7 +281,7 @@ func execute(c *imapclient.Client, q request) result {
 	// SEARCH TEXT runs on the server. A broad search must not fetch
 	// MIME structures or preview bytes for every hit in every folder.
 	options := &imap.FetchOptions{UID: true, Flags: true, Envelope: true, InternalDate: true}
-	if q.Query == "" {
+	if !q.HeadersOnly && q.Query == "" {
 		options.BodyStructure = structure(q)
 	}
 	items, err := c.Fetch(set, options).Collect()
@@ -166,7 +293,7 @@ func execute(c *imapclient.Client, q request) result {
 		if q.Validity == box.UIDValidity {
 			known = q.Known
 		}
-		if err := dispositions(c, items, known, true); err != nil {
+		if err := dispositions(c, items, known, true, false); err != nil {
 			return result{"error": "network"}
 		}
 	}
@@ -196,7 +323,7 @@ func execute(c *imapclient.Client, q request) result {
 		}
 		indices[m.UID] = len(rows)
 		rows = append(rows, m)
-		if q.Query != "" || (q.Validity == box.UIDValidity && slices.Contains(q.Known, item.UID)) {
+		if q.HeadersOnly || q.Query != "" || (q.Validity == box.UIDValidity && slices.Contains(q.Known, item.UID)) {
 			continue
 		}
 		if part, path := textPart(item, "text/plain"); part != nil {

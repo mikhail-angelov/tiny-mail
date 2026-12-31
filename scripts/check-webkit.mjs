@@ -28,14 +28,15 @@ try {
   config.name="mail-check";
   config.id="org.tinymail.webkitcheck";
   config.title="Mail Check";
-  config.api.origins["file://*"].push("probe","allow","report");
+  config.api.origins["file://*"].push("probe","allow","report","checkConsent");
   writeFileSync(join(cwd,"tinyjs.json"),JSON.stringify(config));
   for (const dir of ["src/backend","src/frontend"]) mkdirSync(join(cwd,dir),{recursive:true});
-  for (const file of ["index.html","style.css","settings.html","settings.css"]) copyFileSync("src/frontend/"+file,join(cwd,"src/frontend",file));
+  for (const file of ["index.html","style.css","settings.html","settings.css","consent.html"]) copyFileSync("src/frontend/"+file,join(cwd,"src/frontend",file));
   buildSync({bundle:true,format:"esm",outfile:join(cwd,"src/backend/main.js"),
     stdin:{resolveDir:process.cwd(),contents:`
+    import { mcpAccess } from "./src/backend/mcp-access.ts";
     import { publicApi } from "./src/backend/public-api.ts";
-    let app, draft, calls=0, seen=0, opened=0, prefs={theme:"dark",notifications:true,autoRead:true},layout={theme:"dark",sidebar:200,list:300};
+    let access, mainLoaded=false, app, draft, setup="agent@gmail.com", calls=0, seen=0, opened=0, prefs={theme:"dark",notifications:true,autoRead:true},layout={theme:"dark",sidebar:200,list:300};
     const mark=(path,value)=>tjs.writeFile(path,new TextEncoder().encode(value));
     const address="box@example.invalid";
     export function init(instance) {
@@ -43,11 +44,14 @@ try {
       app.menu.set([{role:"app",items:[{id:"settings",label:"Настройки…",key:","}]}]);
     }
     export function onNavigate(info){
+      if(info.window==="main" && info.kind==="finish") mainLoaded=true;
       if(info.kind!=="policy") return;
       if(info.url==="tinymail-link:0" && info.isMainFrame===false) app.push("link",0);
       return "deny";
     }
     const handlers={
+      mcpInfo:()=>({enabled:false,helper:"/Applications/Tiny Mail.app/Contents/Helpers/tiny-mail-mcp"}),
+      takeSetup:()=>{const address=setup;setup=null;return address;},
       preferences:()=>prefs,
       openSettings(){
         opened++;
@@ -60,10 +64,11 @@ try {
       },
       appearance:()=>layout,
       saveAppearance(input){ layout=input;return true; },
-      status:()=>[{address,folders:[{name:"INBOX"},{name:"Trash"}]}],
+      status:()=>[{address,folders:[{name:"INBOX",unseen:123,flagged:2},{name:"Trash",unseen:4}]}],
       beginDraft:()=>"test-id",
       saveDraft:input=>{ draft=input; },
       endDraft:()=>{},
+      countDrafts:()=>draft?1:0,
       listDrafts:()=>draft?[{...draft,updated:1}]:[],
       resumeDraft:()=>draft,
       change(input){
@@ -80,19 +85,40 @@ try {
       allow:()=>mark(${JSON.stringify(allowed)},"ok"),
       async report(status,app,meta){
         const ids=await app.win.windows();
+        if(status==="ok" && !mainLoaded) status="main window load event";
         if(status==="ok" && (seen!==1 || opened!==2 || ids.filter(id=>id==="settings").length!==1)) status="window/read counts";
         if(!app.badge("12") || !app.badge("")) status="Dock badge";
         await mark(${JSON.stringify(result)},JSON.stringify({status,calls,window:meta.window,origin:meta.origin}));
         app.quit();
       }
     };
-    export const api={...publicApi(handlers),probe:handlers.probe,allow:handlers.allow,report:handlers.report};
+    export function onWindowClosed(id){access?.closed(id);}
+    async function checkConsent(){
+      access=await mcpAccess(app,{get:async()=>null,set:async()=>true},()=>{});
+      const ctrl=new AbortController();
+      const timer=setTimeout(()=>ctrl.abort(),4500);
+      const result=await access.allow("Test client","a".repeat(64),"Add account?","test@mail.ru","en",ctrl.signal);
+      clearTimeout(timer);
+      return result && access.clients().length===1;
+    }
+    export const api={...publicApi(handlers),checkConsent,mcpConsent:(input,instance,meta)=>access.consent(input,instance,meta),probe:handlers.probe,allow:handlers.allow,report:handlers.report};
   `}});
   writeFileSync(join(cwd,"src/frontend/child.js"),`
     if (window.tiny?.api) tiny.api.call("probe");
     parent.postMessage(window.tiny?.api ? "bridge" : "isolated","*");
   `);
   writeFileSync(join(cwd,"src/frontend/child.html"),'<script src="child.js"></script>');
+  buildSync({entryPoints:["src/frontend/consent.tsx"],bundle:true,outfile:join(cwd,"src/frontend/consent-bundle.js"),
+    footer:{js:`
+      (async()=>{
+        for(let i=0;i<80 && !document.querySelector("footer");i++) await new Promise(resolve=>setTimeout(resolve,30));
+        const buttons=document.querySelectorAll("footer button");
+        if(buttons.length===3 && buttons[1].textContent==="Always allow" &&
+            document.body.textContent.includes("test@mail.ru") && !document.body.textContent.includes("a".repeat(64)) &&
+            document.documentElement.scrollWidth<=window.innerWidth) buttons[1].click();
+        else await tiny.api.call("mcpConsent","deny");
+      })();
+    `}});
   buildSync({entryPoints:["src/frontend/settings.tsx"],bundle:true,outfile:join(cwd,"src/frontend/settings-bundle.js"),
     footer:{js:`
       (async()=>{
@@ -101,11 +127,26 @@ try {
         for(let i=0;i<80 && (theme.disabled || !document.querySelector("#account-list button"));i++) {
           await new Promise(resolve=>setTimeout(resolve,40));
         }
+        for(let i=0;i<80 && !document.querySelector("dialog")?.open;i++) {
+          await new Promise(resolve=>setTimeout(resolve,40));
+        }
+        if (document.querySelector("#email")?.value!=="agent@gmail.com" ||
+            document.querySelector("#password")?.value!=="" || document.querySelector("#accounts-pane").hidden) return;
+        document.querySelector("#cancel").click();
+        for(let i=0;i<80 && document.querySelector("dialog");i++) {
+          await new Promise(resolve=>setTimeout(resolve,40));
+        }
         document.querySelector("#accounts-tab").click();
         document.querySelector("#replace").click();
         await Promise.resolve();
         if (!document.querySelector("#email").readOnly || !document.querySelector("dialog").open) return;
         document.querySelector("#cancel").click();
+        document.querySelector("#mcp-tab").click();
+        for(let i=0;i<80 && !document.querySelector("#mcp-client");i++) await new Promise(resolve=>setTimeout(resolve,40));
+        for(let i=0;i<80 && !document.querySelector("#mcp-pane code")?.textContent.includes("codex mcp add");i++) await new Promise(resolve=>setTimeout(resolve,40));
+        if (!document.querySelector("#mcp-pane code")?.textContent.includes("codex mcp add") ||
+            !document.querySelector("#mcp-pane").textContent.includes("AGENT.md") ||
+            document.documentElement.scrollWidth>window.innerWidth) return;
         document.querySelector("#general-tab").click();
         theme.value="light";
         theme.dispatchEvent(new Event("change",{bubbles:true}));
@@ -130,6 +171,9 @@ try {
         list.focus();
         if(document.activeElement!==list || getComputedStyle(list).outlineStyle!=="none") throw Error("list focus outline");
         const sidebar=document.querySelector("#sidebar");
+        const counter=sidebar.querySelector('[data-folder="inbox"] .folder-count');
+        if (counter?.textContent!=="123" || counter.getBoundingClientRect().right>sidebar.getBoundingClientRect().right ||
+            counter.getBoundingClientRect().left<counter.previousElementSibling.getBoundingClientRect().right) throw Error("sidebar counter");
         const split=document.querySelector("#split-sidebar");
         await wait(()=>sidebar.offsetWidth===200 && document.documentElement.style.colorScheme==="dark","appearance");
         split.dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowRight",bubbles:true}));
@@ -187,6 +231,7 @@ try {
         await wait(()=>document.documentElement.style.colorScheme==="light","settings live theme");
         await tiny.api.call("openSettings");
         await pause(150);
+        if (!await tiny.api.call("checkConsent")) throw Error("MCP consent window");
         return "ok";
       })().catch(e=>e.message).then(status=>tiny.api.call("report",status));
     `}});
@@ -198,7 +243,7 @@ try {
     throw Error("HTML link did not reach the browser handler");
   if (data.status!=="ok" || data.calls || data.window!=="main" || data.origin!=="file://" || before || !after)
     throw Error(JSON.stringify({data,before,after}));
-  console.log("WebKit OK: settings window, live theme, mark seen, autosave, resume, undo, isolated frame, requests before/after consent",before,after);
+  console.log("WebKit OK: agent login, MCP consent, MCP settings, settings window, live theme, mark seen, autosave, resume, undo, isolated frame, requests before/after consent",before,after);
 } finally {
   server.close();
   rmSync(cwd,{recursive:true,force:true});

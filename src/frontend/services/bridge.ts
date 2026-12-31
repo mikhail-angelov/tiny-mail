@@ -11,6 +11,8 @@ export function createBridge(transport:Transport) {
   }
 
   const api={
+    mcpInfo:method("mcpInfo"),
+    takeSetup:method("takeSetup"),
     status:method("status"),
     openSettings:method("openSettings"),
     link:method("link"),
@@ -21,11 +23,12 @@ export function createBridge(transport:Transport) {
     read:method("read"),
     change:method("change"),
     changeMany:method("changeMany"),
+    markFolderRead:method("markFolderRead"),
     refresh:method("refresh"),
     attachment:method("attachment"),
     beginDraft:method("beginDraft"),
     saveDraft:method("saveDraft"),
-    listDrafts:method("listDrafts"),
+    countDrafts:method("countDrafts"), listDrafts:method("listDrafts"),
     resumeDraft:method("resumeDraft"),
     discardDraft:method("discardDraft"),
     endDraft:method("endDraft"),

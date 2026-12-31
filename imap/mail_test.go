@@ -113,7 +113,7 @@ func TestInboxDuringAttachment(t *testing.T) {
 		Caps: imap.CapSet{imap.CapIMAP4rev1: {}, imap.CapIdle: {}, imap.CapMove: {}},
 		NewSession: func(*imapserver.Conn) (imapserver.Session, *imapserver.GreetingData, error) {
 			return &withDelivery{SessionMove: mem.NewSession().(imapserver.SessionMove), deliver: func() error {
-				_, err := user.Append("INBOX", strings.NewReader(content), &imap.AppendOptions{})
+				_, err := user.Append("INBOX", strings.NewReader(content), &imap.AppendOptions{Flags: []imap.Flag{imap.FlagFlagged}})
 				return err
 			}}, nil, nil
 		}})
@@ -143,8 +143,18 @@ func TestInboxDuringAttachment(t *testing.T) {
 		}
 	}
 	queue <- request{Serial: 1, Op: "login", Address: name, Password: "test"}
-	if next()["idle"] != true {
+	login := next()
+	if login["idle"] != true {
 		t.Fatal("expected IDLE")
+	}
+	var foundWork bool
+	for _, f := range login["folders"].([]result) {
+		if f["name"] == "Work" && f["unseen"] == uint32(1) && f["total"] == uint32(1) {
+			foundWork = true
+		}
+	}
+	if !foundWork {
+		t.Fatal("missing server counts for Work")
 	}
 	file := filepath.Join(t.TempDir(), "test.txt")
 	queue <- request{Serial: 2, Op: "attachment", Folder: "Work", UID: msg.UID, Validity: msg.UIDValidity, File: file}
@@ -155,7 +165,7 @@ func TestInboxDuringAttachment(t *testing.T) {
 		t.Fatal("attachment read failed", err)
 	}
 	queue <- request{Serial: 3, Op: "page", Folder: "INBOX", Limit: 50}
-	if r := next(); r["event"] != "unseen" || r["count"] != uint32(1) {
+	if r := next(); r["event"] != "counts" || r["folders"].([]result)[0]["unseen"] != uint32(1) || r["folders"].([]result)[0]["flagged"] != uint32(1) {
 		t.Fatal("expected one unseen message")
 	}
 	page := next()
@@ -165,7 +175,7 @@ func TestInboxDuringAttachment(t *testing.T) {
 	}
 	q := request{Serial: 4, Op: "seen", Folder: "INBOX", UID: rows[0].UID, Validity: page["validity"].(uint32)}
 	queue <- q
-	if r := next(); r["event"] != "unseen" || r["count"] != uint32(0) {
+	if r := next(); r["event"] != "counts" || r["folders"].([]result)[0]["unseen"] != uint32(0) {
 		t.Fatal("expected a cleared badge")
 	}
 	if next()["outcome"] != "confirmed" {
@@ -175,8 +185,8 @@ func TestInboxDuringAttachment(t *testing.T) {
 	q.Destination = "Archive"
 	q.CreateArchive = true
 	queue <- q
-	if r := next(); r["event"] != "unseen" || r["count"] != uint32(0) {
-		t.Fatal("expected a cleared badge")
+	if r := next(); r["event"] != "counts" || r["folders"].([]result)[0]["unseen"] != uint32(0) || r["folders"].([]result)[0]["flagged"] != uint32(0) || len(r["folders"].([]result)) != 2 || r["folders"].([]result)[1]["total"] != uint32(1) {
+		t.Fatal("move must update both folders")
 	}
 	if next()["outcome"] != "confirmed" {
 		t.Fatal("MOVE failed")

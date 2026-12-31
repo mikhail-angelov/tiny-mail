@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "bundle": "esbuild bundle=src/frontend/app.tsx settings-bundle=src/frontend/settings.tsx --bundle --outdir=src/frontend"
+    "bundle": "esbuild bundle=src/frontend/app.tsx settings-bundle=src/frontend/settings.tsx consent-bundle=src/frontend/consent.tsx --bundle --outdir=src/frontend"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

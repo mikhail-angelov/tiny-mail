@@ -4,7 +4,7 @@
   "icon": "icon.png",
   "size": "1160x760",
   "id": "com.mikhailangelov.tinymail",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "minTinyjsVersion": "0.67.0",
   "popups": "deny",
   "downloads": "deny",
@@ -14,6 +14,6 @@
   },
   "api": {
     "disable": ["*"],
-    "origins": { "file://*": ["openSettings", "preferences", "savePreferences", "resetWidths", "status", "appearance", "saveAppearance", "page", "read", "refresh", "connect", "startMicrosoft", "finishMicrosoft", "disconnect", "change", "changeMany", "link", "attachment", "beginDraft", "endDraft", "saveDraft", "listDrafts", "resumeDraft", "discardDraft", "pickFiles", "clearFiles", "submit", "notifications"] }
+    "origins": { "file://*": ["openSettings", "mcpConsent", "mcpInfo", "takeSetup", "preferences", "savePreferences", "resetWidths", "status", "appearance", "saveAppearance", "page", "read", "refresh", "connect", "startMicrosoft", "finishMicrosoft", "disconnect", "change", "changeMany", "markFolderRead", "link", "attachment", "beginDraft", "endDraft", "saveDraft", "countDrafts", "listDrafts", "resumeDraft", "discardDraft", "pickFiles", "clearFiles", "submit", "notifications"] }
   }
 }

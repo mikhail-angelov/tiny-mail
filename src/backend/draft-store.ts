@@ -74,7 +74,11 @@ export function draftStore(db:Database) {
       outcome==="sent"?"sent":"draft",id);
     if (!rows.length) throw new Error("expired");
   }
-  return {save,list,read,beginAttempt,finishAttempt,
+  function count(include:(address:string)=>boolean) {
+    return sql<{address:string;n:number}>("SELECT address,COUNT(*) AS n FROM drafts WHERE delivery!='sent' GROUP BY address")
+      .reduce((sum,row)=>include(row.address)?sum+row.n:sum,0);
+  }
+  return {save,list,count,read,beginAttempt,finishAttempt,
     remove(id:string) {sql("DELETE FROM drafts WHERE draft=?",id);},
     forget(address:string) {sql("DELETE FROM drafts WHERE address=?",address);},
     close:()=>db.close()

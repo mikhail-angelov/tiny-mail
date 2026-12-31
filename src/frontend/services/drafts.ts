@@ -9,7 +9,7 @@ import { key } from "./list.ts";
 
 export function createDrafts({model,reader,getAccounts,getScope,api,notify,confirmDiscard,confirmRetry}:Context & {
   reader:Pick<Reader,"body"|"openMessage">;
-  api:Api<"beginDraft"|"saveDraft"|"listDrafts"|"resumeDraft"|"discardDraft"|"endDraft"|"pickFiles"|"clearFiles"|"submit">;
+  api:Api<"beginDraft"|"saveDraft"|"countDrafts"|"listDrafts"|"resumeDraft"|"discardDraft"|"endDraft"|"pickFiles"|"clearFiles"|"submit">;
   notify:(text:string)=>void;confirmDiscard:()=>boolean;confirmRetry:()=>boolean;
 }) {
   const operation=signal<"idle"|"files"|"sending"|"closing">("idle");
@@ -27,6 +27,15 @@ export function createDrafts({model,reader,getAccounts,getScope,api,notify,confi
   const error=signal("");
   const files=signal("");
   const saved=signal<DraftTitle[]>([]);
+  const count=signal(0);
+  let countRequest=0;
+  async function refreshCount() {
+    const id=++countRequest;
+    try {
+      const total=await api.countDrafts();
+      if (id===countRequest) count.value=total;
+    } catch { if (id===countRequest) count.value=0; }
+  }
   const pickerStatus=signal("");
   let draft:Draft|undefined, opening=false;
   let timer:ReturnType<typeof setTimeout>|undefined;
@@ -50,10 +59,12 @@ export function createDrafts({model,reader,getAccounts,getScope,api,notify,confi
       status.value="";
       return saving;
     }
+    const firstSave=!active.persisted;
     active.persisted=true;
     saving=saving.then(async()=>{
       if (draft!==active || data.address!==active.fields.address) return false;
       const ok=await api.saveDraft(data).then(()=>true,()=>false);
+      if (ok && firstSave) void refreshCount();
       if (draft===active && revision===version) {
         status.value=ok?t("Сохранено на этом Mac"):t("Не удалось сохранить черновик. Оставьте письмо открытым.");
         failed.value=!ok;
@@ -81,6 +92,7 @@ export function createDrafts({model,reader,getAccounts,getScope,api,notify,confi
   }
   function accountsChanged() {
     const next=getAccounts().filter(a=>!a.removing).map(a=>a.address);
+    if (next.length!==senders.value.length || next.some((address,i)=>address!==senders.value[i])) void refreshCount();
     senders.value=next;
     if (!draft || !sender.value || next.includes(sender.value)) return;
     clearTimeout(timer);
@@ -210,6 +222,7 @@ export function createDrafts({model,reader,getAccounts,getScope,api,notify,confi
     saving=Promise.resolve(true);
     if (draft) api.endDraft({draft:draft.id}).catch(() => {});
     draft = undefined;
+    void refreshCount();
     updateFileStatus();
   }
   async function submit() {
@@ -250,5 +263,5 @@ export function createDrafts({model,reader,getAccounts,getScope,api,notify,confi
   }
 
   return {compose,accountsChanged,senders,sender,detached,uncertain,showDrafts,resume,updateFiles,close,submit,edit,saveBeforeLeaving,
-    view,status,failed,error,files,picking,saved,pickerStatus,locked,pickerOpen};
+    view,status,failed,error,files,picking,saved,count,pickerStatus,locked,pickerOpen};
 }

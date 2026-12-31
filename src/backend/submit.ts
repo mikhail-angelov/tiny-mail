@@ -39,7 +39,7 @@ export function submissions({accounts,manager,store,draftFiles,secrets,send}:Dep
       }
       let password;
       try { password=await secrets.get(address); }
-      catch (error) { return {error:error instanceof Error && error.message==="network"?"network":"local"}; }
+      catch (error) { return {error:error instanceof Error && error.message==="network"?"network":"keychain"}; }
       if (!password) return {error:"login"};
       let attempt;
       try { attempt=store.beginAttempt(input); }

@@ -5,5 +5,6 @@
 /node_modules/
 /src/frontend/bundle.js
 /src/frontend/settings-bundle.js
+/src/frontend/consent-bundle.js
 /.tiny-types/
 /coverage/

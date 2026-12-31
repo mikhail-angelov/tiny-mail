@@ -4,8 +4,8 @@ TINY_TYPES ?= $(dir $(TJS))../template/types
 .PHONY: build helper test lint typecheck coverage
 build: helper
 	tinyjs build
-	cp THIRD_PARTY_NOTICES.md "dist/Tiny Mail.app/Contents/Resources/"
-	codesign --force --sign - "dist/Tiny Mail.app"
+	cp THIRD_PARTY_NOTICES.md docs/AGENT.md "dist/Tiny Mail.app/Contents/Resources/"
+	sh scripts/sign.sh
 
 .PHONY: install logs
 install: build
@@ -17,6 +17,7 @@ logs:
 helper:
 	mkdir -p executables
 	cd imap && go build -trimpath -ldflags="-s -w" -o ../executables/mail-sync .
+	cd imap && go build -trimpath -ldflags="-s -w" -o ../executables/tiny-mail-mcp ./cmd/tiny-mail-mcp
 
 typecheck:
 	mkdir -p .tiny-types

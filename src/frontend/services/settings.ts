@@ -25,8 +25,8 @@ export function createSettings(api:Api<"notifications"|"preferences"|"savePrefer
     return {address,result};
   }
 
-  async function startMicrosoft(address:string,clientId:string) {
-    return api.startMicrosoft({address:address.trim().toLowerCase(),clientId:clientId.trim()})
+  async function startMicrosoft(address:string,clientId:string,replace:boolean) {
+    return api.startMicrosoft({address:address.trim().toLowerCase(),clientId:clientId.trim(),replace})
       .catch(()=>({error:"local" as const}));
   }
 

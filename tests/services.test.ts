@@ -4,10 +4,24 @@ import { setImmediate } from "node:timers/promises";
 import type { AccountInfo, Appearance, Body, Change, DraftFile, Preferences, SavedDraft, Update } from "../src/shared/contract.ts";
 import { watchAccounts } from "../src/frontend/services/accounts.ts";
 import { createAppearance } from "../src/frontend/services/appearance.ts";
-import { createMail } from "../src/frontend/services/mail.ts";
+import { createMail, folderCount, sidebarCounts } from "../src/frontend/services/mail.ts";
 import { createDrafts } from "../src/frontend/services/drafts.ts";
 import { createSettings } from "../src/frontend/services/settings.ts";
 import { address, message, q, source, fail } from "./fixtures.ts";
+
+test("sidebar totals follow the actual mail sources, ignoring duplicate labels and removed accounts",()=>{
+  const counts=sidebarCounts([
+    {address,folders:[{name:"INBOX",unseen:87,flagged:3},{name:"Drafts",total:4,unseen:0},
+      {name:"All",attrs:["\\All"],unseen:99},{name:"Starred",attrs:["\\Flagged"],total:10}]},
+    {address:"second@example.invalid",folders:[{name:"INBOX",unseen:12,flagged:4},{name:"Черновики",total:1}]},
+    {address:"removed@example.invalid",removing:true,folders:[{name:"INBOX",unseen:9,flagged:1}]}
+  ]);
+  assert.equal(counts.inbox,99);
+  assert.equal(counts.unread,99);
+  assert.equal(counts.flagged,7);
+  assert.equal(counts.drafts,5);
+  assert.equal(folderCount({name:"Starred",attrs:["\\Flagged"],total:10,unseen:1}),10);
+});
 
 function mailbox(autoRead:()=>boolean|undefined=()=>true) {
   const writes:Change[]=[];
@@ -19,7 +33,7 @@ function mailbox(autoRead:()=>boolean|undefined=()=>true) {
       return {outcome:"confirmed",needsRefresh:false};
     },
     page:async()=>({messages:[],next:0}),
-    changeMany:fail,refresh:fail,attachment:fail,link:fail
+    changeMany:fail,markFolderRead:fail,refresh:fail,attachment:fail,link:fail
   };
   const mail=createMail({api,viewport,autoRead,notify:()=>{}});
   mail.accounts.value=[{address,folders:[{name:q.folder},{name:"Trash"}]}];
@@ -120,6 +134,106 @@ test("undo cancels the deferred server move, expiry commits it once",async t=>{
   assert.equal(model.messages.length,0);
 });
 
+test("unified inbox keeps the same screen row across two deletes, sync and new mail",async t=>{
+  t.mock.timers.enable({apis:["setTimeout"]});
+  const {api,accounts,model,pages,reader,viewport,update}=mailbox(()=>false);
+  const other="second@example.invalid";
+  const folders=[{name:"INBOX"},{name:"Trash"}];
+  accounts.value=[{address,folders},{address:other,folders}];
+  const rows=Array.from({length:40},(_,i)=>({...message,folder:"INBOX",account:i%2?other:address,uid:100-i,date:100-i}));
+  api.page=async q=>({messages:rows.filter(m=>m.account===q.address),validity:5,next:0});
+  api.change=async ({source})=>{
+    rows.splice(rows.findIndex(m=>m.uid===source.uid),1);
+    update({accounts:accounts.value,changed:source.account});
+    return {outcome:"confirmed",needsRefresh:false};
+  };
+  await pages.reset(false,true);
+  viewport.top=5.25;
+  assert.ok(rows[5]);
+  await reader.openMessage(rows[5]);
+  reader.actions.change("trash");
+  reader.actions.change("trash");
+  await setImmediate();
+  const stable=()=>{
+    assert.equal(model.selected?.uid,93);
+    assert.ok(model.selected);
+    assert.equal(model.messages.indexOf(model.selected)-viewport.top,-0.25);
+  };
+  stable();
+  for (let i=0;i<2;i++) {
+    update({accounts:accounts.value,changed:address});
+    await setImmediate();
+    stable();
+    reader.actions.commit();
+    await setImmediate();
+    stable();
+  }
+  assert.ok(rows[0]);
+  rows.unshift({...rows[0],uid:101,date:101});
+  update({accounts:accounts.value,changed:other});
+  await setImmediate();
+  stable();
+});
+
+test("inbox sync preserves a visible cursor when rows above change or the cursor itself disappears",async()=>{
+  const {api,model,pages,reader,viewport}=mailbox(()=>false);
+  const rows=Array.from({length:40},(_,i)=>({...message,folder:"INBOX",uid:100-i,date:100-i}));
+  api.page=async()=>({messages:rows,validity:5,next:0});
+  await pages.reset(false,true);
+  viewport.top=4.5;
+  assert.ok(rows[9]);
+  await reader.openMessage(rows[9]);
+  rows.splice(7,1);
+  await pages.reset(true,true);
+  assert.equal(model.selected?.uid,91);
+  assert.equal(viewport.top,3.5);
+  rows.splice(8,1);
+  await pages.reset(true,true);
+  assert.equal(model.selected?.uid,90);
+  assert.equal(viewport.top,3.5);
+});
+
+test("a move needing reconciliation never clears the list or reopens the first message",async t=>{
+  t.mock.timers.enable({apis:["setTimeout"]});
+  const {api,model,pages,reader,viewport}=mailbox(()=>false);
+  const rows=Array.from({length:30},(_,i)=>({...message,folder:"INBOX",uid:100-i,date:100-i}));
+  const opened:number[]=[];
+  api.read=async m=>{opened.push(m.uid);return {text:String(m.uid)};};
+  api.page=async()=>({messages:rows,validity:5,next:0});
+  api.change=async()=>{
+    rows.splice(10,1);
+    return {outcome:"confirmed",needsRefresh:true};
+  };
+  await pages.reset(false,true);
+  viewport.top=6.5;
+  assert.ok(rows[10]);
+  await reader.openMessage(rows[10]);
+  opened.length=0;
+  reader.actions.change("trash");
+  reader.actions.commit();
+  await setImmediate();
+  assert.deepEqual(opened,[89]);
+  assert.equal(model.selected?.uid,89);
+  assert.equal(viewport.top,6.5);
+});
+
+test("new mail pushing the cursor past the page boundary keeps the current message",async()=>{
+  const {api,model,pages,reader,viewport}=mailbox(()=>false);
+  let newest=50;
+  api.page=async()=>({messages:Array.from({length:50},(_,i)=>({...message,folder:"INBOX",uid:newest-i,date:newest-i})),
+    validity:5,next:newest>50?newest-49:0});
+  await pages.reset(false,true);
+  viewport.top=40;
+  const last=model.messages.at(-1);
+  assert.ok(last);
+  await reader.openMessage(last);
+  newest++;
+  await pages.reset(true,true);
+  assert.ok(model.selected);
+  assert.equal(model.selected.uid,1);
+  assert.equal(model.messages.indexOf(model.selected)-viewport.top,9);
+});
+
 test("refresh preserves an anchor partway through a row",async()=>{
   const {api,model,pages,viewport}=mailbox();
   const messages=Array.from({length:15},(_,i)=>({...message,uid:20-i,date:20-i,folder:"INBOX"}));
@@ -143,7 +257,7 @@ test("autosave takes the latest edit and a failed close keeps the draft for retr
     api:{
       beginDraft:async()=>"draft-1",endDraft:async()=>{},
       saveDraft:async data=>{ if (offline) throw new Error("offline"); saved.push(data); },
-      listDrafts:fail,resumeDraft:fail,discardDraft:fail,pickFiles:fail,clearFiles:fail,submit:fail
+      countDrafts:async()=>0,listDrafts:fail,resumeDraft:fail,discardDraft:fail,pickFiles:fail,clearFiles:fail,submit:fail
     }});
   await drafts.compose("new");
   const fields={address,to:"test@example.invalid",subject:"test",body:"first",includeOriginal:false};
@@ -316,7 +430,7 @@ test("a late file picker cannot unlock a draft while closing or change its attac
     api:{
       beginDraft:async()=>"draft-2",endDraft:async()=>{},
       saveDraft:()=>save.promise,pickFiles:()=>picker.promise,
-      listDrafts:fail,resumeDraft:fail,discardDraft:fail,clearFiles:fail,submit:fail
+      countDrafts:async()=>0,listDrafts:fail,resumeDraft:fail,discardDraft:fail,clearFiles:fail,submit:fail
     }});
   await drafts.compose("new");
   drafts.edit({address,to:address,subject:"",body:"edit",includeOriginal:false});
@@ -346,7 +460,7 @@ test("losing a sender during autosave invalidates the result and requires an exp
     api:{
       beginDraft:async()=>"sender",endDraft:async()=>{},
       saveDraft:async data=>{writes.push(data);if (writes.length===1) await waiting.promise;},
-      listDrafts:fail,resumeDraft:fail,discardDraft:fail,pickFiles:fail,clearFiles:fail,submit:fail
+      countDrafts:async()=>0,listDrafts:fail,resumeDraft:fail,discardDraft:fail,pickFiles:fail,clearFiles:fail,submit:fail
     }});
   await drafts.compose("new");
   const fields={address,to:address,subject:"",body:"keep me",includeOriginal:false};
@@ -384,7 +498,7 @@ test("reopening an uncertain draft needs confirmation and a successful save befo
   const drafts=createDrafts({...context,reader,notify:()=>{},confirmDiscard:fail,confirmRetry:()=>allow,
     api:{
       beginDraft:fail,endDraft:async()=>{},saveDraft:async()=>{if (!available) fail();},
-      listDrafts:async()=>[{...data,updated:1}],resumeDraft:async()=>data,discardDraft:fail,
+      countDrafts:async()=>0,listDrafts:async()=>[{...data,updated:1}],resumeDraft:async()=>data,discardDraft:fail,
       pickFiles:fail,clearFiles:fail,submit:async input=>{attempts.push(input.retry===true);return {};}
     }});
   await drafts.showDrafts();

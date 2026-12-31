@@ -17,7 +17,10 @@ import (
 func readMessage(c *imapclient.Client, q request) result {
 	uid := q.UID
 	set := imap.UIDSetNum(uid)
-	items, err := messageParts(c, q, true)
+	items, err := messageParts(c, q, !q.TextOnly)
+	if err == errUnverifiedPart {
+		return result{"error": "format"}
+	}
 	if err != nil {
 		return result{"error": "network"}
 	}
@@ -25,14 +28,21 @@ func readMessage(c *imapclient.Client, q request) result {
 		if item.UID != uid {
 			continue
 		}
-		data := result{"text": "", "attachments": attachments(item)}
+		data := result{"text": "", "attachments": []attachment{}}
+		if !q.TextOnly {
+			data["attachments"] = attachments(item)
+		}
 		if e := item.Envelope; e != nil {
 			data["messageID"] = e.MessageID
 			if len(e.ReplyTo) > 0 {
 				data["replyTo"] = e.ReplyTo[0].Addr()
 			}
 		}
-		part, path := textPart(item, "text/html")
+		preferred := "text/html"
+		if q.TextOnly {
+			preferred = "text/plain"
+		}
+		part, path := textPart(item, preferred)
 		if part == nil {
 			return data
 		}
@@ -49,6 +59,10 @@ func readMessage(c *imapclient.Client, q request) result {
 			data["text"] = text
 			data["truncated"] = part.Size > 4<<20
 			if text == "" || !isHTML(part, text) {
+				return data
+			}
+			if q.TextOnly {
+				data["text"] = strings.TrimSpace(htmlText(text))
 				return data
 			}
 			doc, err := html.Parse(strings.NewReader(text))

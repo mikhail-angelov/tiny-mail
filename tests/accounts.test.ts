@@ -173,7 +173,9 @@ test("a failed replacement restores the previous password",async t=>{
       async set(_key,password){value=password==="old"?password:null;return !!value;}},
     send:async()=>({folders:[]}),publish(){},sync:fail});
   await manager.restore();
-  assert.equal((await manager.connect({address,password:"new"})).error,"local");
+  assert.equal((await manager.connect({address,password:"new"})).error,"alreadyConnected");
+  assert.equal(value,"old");
+  assert.equal((await manager.connect({address,password:"new",replace:true})).error,"local");
   assert.equal(value,"old");
   assert.ok(accounts.has(address));
 });
@@ -209,6 +211,46 @@ test("a pending preferences flush cannot persist rejected widths on restart",asy
 
 const outlook={address:"test@outlook.com",clientId:"b56fe288-647e-4786-bb58-5aaaf02f58a6"};
 const device={device_code:"private",user_code:"EXAMPLE",expires_in:900,interval:5};
+
+test("late Microsoft code for an old form cannot replace a newer login",async()=>{
+  const early=Promise.withResolvers<Response>();
+  const next=Promise.withResolvers<Response>();
+  const requests=[early.promise,next.promise,Promise.resolve(Response.json({access_token:"access",refresh_token:"rt",expires_in:3600}))];
+  let now=0;
+  let connected="";
+  const auth=microsoftAuth({get:fail,set:fail},async credentials=>{
+    assert.equal(credentials.replace,true);
+    connected=credentials.address;
+    return {};
+  },async()=>requests.shift() ?? fail(),()=>now);
+  const old=auth.start(outlook);
+  const newer=auth.start({...outlook,address:"b@hotmail.com",replace:true});
+  next.resolve(Response.json(device));
+  const flow=await newer;
+  if (flow.error) return assert.fail(flow.error);
+  early.resolve(Response.json({...device,device_code:"old"}));
+  assert.equal((await old).error,"microsoft");
+  now=6000;
+  assert.ok(!(await auth.finish({id:flow.id})).error);
+  assert.equal(connected,"b@hotmail.com");
+});
+
+test("device sign-in keeps the original addition or replacement intent",async()=>{
+  for (const replace of [false,true]) {
+    const results=[device,{access_token:"access",refresh_token:"refresh",expires_in:3600}];
+    let now=0;
+    let intent:boolean|undefined;
+    const auth=microsoftAuth({get:fail,set:fail},async credentials=>{
+      intent=credentials.replace;
+      return {};
+    },async()=>Response.json(results.shift()),()=>now);
+    const start=await auth.start({...outlook,replace});
+    if (start.error) return assert.fail(start.error);
+    now=6000;
+    await auth.finish({id:start.id});
+    assert.equal(intent,replace);
+  }
+});
 
 test("Microsoft exchanges a single-use device code, persists only the refresh credential and rotates it on demand",async()=>{
   let now=0;

@@ -57,6 +57,8 @@ export function MessagePane({main}:{main:RefObject<HTMLElement>}) {
   const previewRef=useRef<HTMLDivElement>(null);
   const m=model.selected;
   const count=model.chosen.length;
+  const {address,folder}=mail.scope.value;
+  const {markFolderRead,folderBusy}=reader.actions;
   const body=reader.body;
   const version=reader.version.value;
   const [imagesFor,setImagesFor]=useState(-1);
@@ -79,7 +81,12 @@ export function MessagePane({main}:{main:RefObject<HTMLElement>}) {
   return <>
     <div id="status" role="status" hidden={!status.value}>{label(status.value)}</div>
     <article hidden={!!status.value} class={count>1?"multiple":""}>
-      <div id="selection-count" role="status" hidden={count<=1}>{t("Выбрано писем:")} {count}</div>
+      <div id="selection-count" role="status" hidden={count<=1}><span>{t("Выбрано писем:")} {count}</span>
+        {address && folder && !model.query && count>1 && count===model.messages.length &&
+          <button id="mark-folder-read" disabled={folderBusy.value} onClick={()=>markFolderRead(address,folder)}>
+            {t("Отметить всю папку прочитанной…")}
+          </button>}
+      </div>
       <header>
         <div class="line"><time>{m && fullDate.format(m.date)}</time><span id="account">{m?.account}</span></div>
         <div class="line">

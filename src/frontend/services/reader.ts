@@ -10,8 +10,8 @@ import { key } from "./list.ts";
 export const linkLimit=100;
 
 export function createReader({api,viewport,notify,model,getAccounts,getScope,role,refresh,autoRead}:Context & {
-  api:Api<"read"|"change"|"changeMany"|"attachment"|"link">;viewport:Viewport;notify:(text:string)=>void;
-  autoRead:()=>boolean|undefined;role:(f:Folder)=>string;refresh:(keep:boolean)=>Promise<void>
+  api:Api<"read"|"change"|"changeMany"|"markFolderRead"|"attachment"|"link">;viewport:Viewport;notify:(text:string)=>void;
+  autoRead:()=>boolean|undefined;role:(f:Folder)=>string;refresh:()=>Promise<void>
 }) {
   const reading=new Reading();
   const status=signal("Загрузка писем…");

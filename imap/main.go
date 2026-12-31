@@ -18,6 +18,7 @@ import (
 )
 
 type request struct {
+	HeadersOnly, TextOnly                        bool
 	To, Subject, Body, ReplyID                   string
 	Files, Forward                               []string
 	Destination, File                            string
@@ -276,7 +277,7 @@ func serve(queue <-chan request, send func(result), connect func(request, func()
 		// During commands outside INBOX, reconcile UIDNEXT on return.
 		watching.Store(req.Folder == "INBOX" || req.Op == "folders")
 		data := execute(client, req)
-		if selected := client.Mailbox(); selected == nil || selected.Name != "INBOX" || req.Op == "move" || req.Op == "seen" {
+		if selected := client.Mailbox(); selected == nil || selected.Name != "INBOX" || req.writesMailbox() {
 			watching.Store(true)
 			box, err := client.Select("INBOX", &imap.SelectOptions{ReadOnly: true}).Wait()
 			if err != nil {
@@ -289,14 +290,8 @@ func serve(queue <-chan request, send func(result), connect func(request, func()
 			}
 			inbox = box
 		}
-		// Count the entire inbox without fetching older messages or counting
-		// the same message again under a provider label.
-		firstInbox := req.Op == "page" && req.Folder == "INBOX" && req.Before == 0 && req.Query == "" && req.Filter == ""
-		if firstInbox || (req.Op == "seen" && req.Folder == "INBOX") || (req.Op == "move" && (req.Folder == "INBOX" || req.Destination == "INBOX")) {
-			status, err := client.Status("INBOX", &imap.StatusOptions{NumUnseen: true}).Wait()
-			if err == nil && status.NumUnseen != nil {
-				send(result{"event": "unseen", "account": address, "count": *status.NumUnseen})
-			}
+		if rows := changedCounts(client, req); len(rows) > 0 {
+			send(result{"event": "counts", "account": address, "folders": rows})
 		}
 		watching.Store(true)
 		if canIdle {

@@ -21,15 +21,15 @@ test("coalesce pushes and preserve pending LIST",async () => {
   assert.deepEqual(calls,["page","folders","page"]);
 });
 
-test("missing Keychain secret stops retries until the user signs in",async t=>{
+for (const error of ["login","keychain"]) test(error+" stops automatic credential retries",async t=>{
   t.mock.timers.enable({apis:["setTimeout"]});
   let gets=0;
   const accounts = new Map([[address,{attempt:0,folders:[]}]]);
   const {sync,event} = synchronizer({
-    accounts,cache:{folders:()=>[]},secrets:{get:async()=>{gets++;return null;}},
+    accounts,cache:{folders:()=>[]},secrets:{get:async()=>{gets++;if (error==="keychain") throw new Error("denied");return null;}},
     send:fail,fetchPage:async()=>({messages:[],next:0,validity:1}),publish(){},notifyIncoming:fail
   });
-  assert.equal((await sync(address)).error,"login");
+  assert.equal((await sync(address)).error,error);
   event({event:"stopped"});
   t.mock.timers.tick(600000);
   assert.equal(gets,1);

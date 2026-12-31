@@ -59,7 +59,7 @@ jobs:
         run: |
           app='dist/Tiny Mail.app'
           codesign --verify --deep --strict "$app"
-          for binary in MacOS/tiny-mail MacOS/tjs Helpers/mail-sync; do
+          for binary in MacOS/tiny-mail MacOS/tjs Helpers/mail-sync Helpers/tiny-mail-mcp; do
             lipo "$app/Contents/$binary" -verify_arch "${{ matrix.arch }}"
           done
       - name: Package the release

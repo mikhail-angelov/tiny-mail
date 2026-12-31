@@ -4,7 +4,6 @@ import type { Api, Cursor } from "../../shared/contract.ts";
 import type { Context, Reader, Viewport } from "./context.ts";
 import type { ListPage } from "./list.ts";
 import { loadPage } from "./pages.ts";
-import { key } from "./list.ts";
 import { errors } from "./messages.ts";
 
 export function createLoader({model,reader,sources,getScope,getAccounts,viewport,api}:Context & {
@@ -47,23 +46,17 @@ export function createLoader({model,reader,sources,getScope,getAccounts,viewport
   }
 
   function install(page:ListPage, keep:boolean, autoSelect=true) {
-    const top = Math.floor(viewport.top);
-    const anchor = model.messages[top-model.start];
-    // A single page can be replaced as a whole even near its end. Keeping
-    // the old cursors here would exclude newly connected inboxes.
-    const deep = model.install(page,keep && top>30 && model.pages.length>1 && !model.query);
-    if (deep) {
-      if (anchor) {
-        const pos = model.messages.findIndex(m => key(m)===key(anchor));
-        if (pos>=0) viewport.top += (model.start+pos-top);
-      }
+    // A UID below the fresh page boundary is still in the mailbox as far
+    // as we know. Reuse the loaded window until the user returns to the top.
+    const selected=model.selected;
+    const displaced=selected && page.next.some(c=>c.address===selected.account &&
+      c.folder===selected.folder && (!c.before || selected.uid<c.before));
+    const deep=keep && !model.query && (displaced || (viewport.top>30 && model.pages.length>1));
+    const retained=keep ? model.keepPosition(viewport,()=>model.install(page,deep)) : model.install(page);
+    if (retained) {
       progress.value = t("Новые данные · Вернуться к началу");
       backToTop.value=true;
-    } else if (!keep) viewport.top = 0;
-    else if (anchor && top>0) {
-      const pos = page.messages.findIndex(m => key(m) === key(anchor));
-      viewport.top = pos<0 ? 0 : viewport.top + (pos-top);
-    }
+    } else if (!keep) viewport.top=0;
     if (model.selected) reader.reconcile();
     else if (!model.messages.length) reader.showStatus(!getAccounts().length ? "Подключите почтовый ящик" :
       model.query ? (page.error ? "Поиск выполнен не во всех папках" : "Ничего не найдено") : page.error ? errors[page.error] : "Нет писем");
@@ -82,7 +75,7 @@ export function createLoader({model,reader,sources,getScope,getAccounts,viewport
     }
     backToTop.value=false;
     progressTitle.value="";
-    progress.value = model.query ? t("Поиск на сервере…") : t("Загрузка…");
+    if (!keep || model.query) progress.value = model.query ? t("Поиск на сервере…") : t("Загрузка…");
     const cursors = sources();
     if ((!keep && !model.query) || cacheOnly || !cursors.length) {
       const local = await getPage(cursors,true);
@@ -98,10 +91,10 @@ export function createLoader({model,reader,sources,getScope,getAccounts,viewport
     }
     async function online() {
       if (id!==model.generation) return;
-      progress.value = model.query ? t("Идёт поиск на сервере…") : t("Обновление…");
+      if (!keep || model.query) progress.value = model.query ? t("Идёт поиск на сервере…") : t("Обновление…");
       const page = await getPage(cursors,false,!keep);
       if (!page || id!==model.generation) return;
-      if (model.query || !page.error || page.messages.length) install(page,keep);
+      if (model.query || !page.error || page.messages.length) install(page,keep || !!model.selection);
       if (!backToTop.value) report(page);
       finish();
     }
@@ -131,13 +124,7 @@ export function createLoader({model,reader,sources,getScope,getAccounts,viewport
       pages.push(page);
       cursors=page.next;
     }
-    const top=Math.floor(viewport.top);
-    const anchor=model.messages[top-model.start];
-    model.replaceWindow(pages);
-    if (anchor) {
-      const pos=model.messages.findIndex(m=>key(m)===key(anchor));
-      if (pos>=0) viewport.top+=model.start+pos-top;
-    }
+    model.keepPosition(viewport,()=>model.replaceWindow(pages));
     reader.reconcile();
     backToTop.value=false;
     report(pages.find(page=>page.error) ?? pages[0] ?? first);

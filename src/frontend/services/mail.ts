@@ -19,8 +19,31 @@ export function role(f:Folder) {
   return conventional[leaf] || "";
 }
 
+export function folderCount(folder:Folder) {
+  const type=role(folder);
+  return type==="drafts" || type==="flagged" ? folder.total : folder.unseen;
+}
+
+export function sidebarCounts(accounts:AccountInfo[]) {
+  const counts:Record<string,number>={};
+  for (const account of accounts) {
+    if (account.removing) continue;
+    for (const folder of account.folders) {
+      if (folder.name==="INBOX") {
+        counts.inbox=(counts.inbox ?? 0)+(folder.unseen ?? 0);
+        counts.unread=counts.inbox;
+        counts.flagged=(counts.flagged ?? 0)+(folder.flagged ?? 0);
+      } else {
+        const type=role(folder);
+        if (type && type!=="flagged") counts[type]=(counts[type] ?? 0)+(folderCount(folder) ?? 0);
+      }
+    }
+  }
+  return counts;
+}
+
 export function createMail({api,viewport,notify,autoRead}:{
-  api:Api<"page"|"change"|"changeMany"|"read"|"refresh"|"attachment"|"link">;
+  api:Api<"page"|"change"|"changeMany"|"markFolderRead"|"read"|"refresh"|"attachment"|"link">;
   viewport:Viewport;notify:(text:string)=>void;autoRead:()=>boolean|undefined;
 }) {
   const storageFailed=signal(false);
@@ -31,7 +54,7 @@ export function createMail({api,viewport,notify,autoRead}:{
   const globalSearch:Scope={type:"search",title:"Результаты"};
   const activeScope = computed(()=>model.searchingAll ? globalSearch : scope.value);
   const context = {model,getAccounts:()=>accounts.value,getScope:()=>activeScope.value};
-  const reader=createReader({...context,api,viewport,notify,role,autoRead,refresh:keep=>pages.reset(keep)});
+  const reader=createReader({...context,api,viewport,notify,role,autoRead,refresh:()=>pages.reset(true)});
   const pages=createLoader({...context,api,viewport,reader,sources});
   const {reset}=pages;
 

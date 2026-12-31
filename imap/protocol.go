@@ -29,6 +29,9 @@ func decode(line []byte) (request, bool) {
 			return q, false
 		}
 	}
+	if (q.HeadersOnly && q.Op != "page") || (q.TextOnly && q.Op != "read") {
+		return q, false
+	}
 	source := q.Folder != "" && q.Validity != 0 && q.UID != 0
 	switch envelope.Op {
 	case "login":
@@ -39,6 +42,8 @@ func decode(line []byte) (request, bool) {
 		return q, true
 	case "read":
 		return q, source
+	case "markFolderRead":
+		return q, q.Folder != "" && len(fields) == 4
 	case "seen":
 		return q, source && fields["unread"] != nil
 	case "move":

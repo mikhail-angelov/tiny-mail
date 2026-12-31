@@ -4,11 +4,12 @@ import type { Body, Credentials, Folder, Header, Letter, Query, Result, Source }
 
 export type Key = Omit<Source,"account"> & {address:string};
 type Commands = {
-  login:Credentials;
+  login:Pick<Credentials,"address"|"password">;
   folders:{address:string};
   disconnect:{address:string};
-  page:Query & {limit:number; known:number[]; validity:number};
-  read:Key;
+  page:Query & {headersOnly?:boolean;limit:number; known:number[]; validity:number};
+  read:Key & {textOnly?:boolean};
+  markFolderRead:{address:string;folder:string};
   seen:Key & {unread:boolean};
   move:Key & {destination:string; createArchive:boolean};
   attachment:Key & ({file:string;attachment:number}|{forward:string[];files:string[]});
@@ -21,6 +22,7 @@ export type Listing = {error?:never;folders:Folder[];idle?:boolean};
 export type RemotePage = {validity:number;messages:Header[];next?:number;idle?:boolean};
 interface Responses {
   login:Listing; folders:Listing; disconnect:object; attachment:object; submit:object;
+  markFolderRead:{outcome:"confirmed";validity:number;through:number};
   page:RemotePage; read:Body; seen:{outcome:"confirmed"}; move:{outcome:"confirmed"};
 }
 export type Response<O extends Op> = Result<Responses[O]>;
@@ -29,8 +31,11 @@ export type Send<O extends Op> = (command:Command<O>) => Promise<Response<O>>;
 const uid = v.pipe(v.number(),v.integer(),v.minValue(1),v.maxValue(0xffffffff));
 const text = v.string();
 const flag = v.boolean();
+const nonNegative=v.pipe(v.number(),v.integer(),v.minValue(0),v.maxValue(0xffffffff));
+const count=v.exactOptional(nonNegative);
+const counts={name:text,unseen:count,total:count,flagged:count};
 const listing = v.object({
-  folders:v.array(v.object({name:text,sep:text,attrs:v.nullable(v.array(text))})),
+  folders:v.array(v.object({...counts,sep:text,attrs:v.nullable(v.array(text))})),
   idle:v.exactOptional(flag)
 });
 const page = v.object({
@@ -46,11 +51,12 @@ const body = v.object({
 const confirmed = v.object({outcome:v.literal("confirmed")});
 const empty = v.strictObject({serial:v.number(),idle:v.exactOptional(flag)});
 const success = {login:listing,folders:listing,page,read:body,move:confirmed,seen:confirmed,
+  markFolderRead:v.object({...confirmed.entries,validity:uid,through:nonNegative}),
   disconnect:empty,attachment:empty,submit:empty} satisfies {[K in Op]:v.GenericSchema<unknown,Responses[K]>};
 const failure = v.object({error:v.picklist(errorCodes),outcome:v.exactOptional(v.picklist(["unknown","rejected"]))});
 export const eventSchema = v.union([
   v.object({event:v.picklist(["change","offline"]),account:text}),
-  v.object({event:v.literal("unseen"),account:text,count:v.pipe(v.number(),v.integer(),v.minValue(0),v.maxValue(0xffffffff))})
+  v.object({event:v.literal("counts"),account:text,folders:v.array(v.object(counts))})
 ]);
 
 // Invalid acknowledgements must never become successful writes.

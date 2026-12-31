@@ -37,7 +37,7 @@ Switch languages under **Settings → General → Language**. New installations 
 - Compose, reply, forward and attach files. Drafts are saved locally on this Mac.
 - Adjust column widths, choose a light or dark theme, and enable notifications. Manage server rules through your provider’s settings.
 
-Credentials are kept in macOS Keychain. Cached messages and local drafts are stored on disk. Disconnecting an account removes its local drafts, cached data and credentials. It leaves server mail in place.
+Tiny Mail stores one random encryption key in macOS Keychain. Each password or Microsoft refresh token is encrypted separately with AES-256-GCM in the local app data, bound to its account address. The backend unlocks the key once per process. If access is denied, use Refresh to retry. If upgrading directly from a version that stored separate Keychain entries, sign in again for those accounts. Keep the Keychain and app data together when backing up. Cached messages and local drafts are stored on disk. Disconnecting an account removes its local drafts, cached data and credentials. It leaves server mail in place.
 
 ## Русский интерфейс
 
@@ -61,7 +61,13 @@ open "/Applications/Tiny Mail.app"
 
 Quit Tiny Mail with Command-Q before switching copies. `make install` builds locally, verifies the staged app signature and installs it in `/Applications`. It keeps your accounts, cache and drafts. Use either this installation or Homebrew to manage the app at that path.
 
+For repeated local builds, put the 40-character SHA-1 fingerprint of a dedicated macOS code signing certificate in `~/.config/tiny-mail/signing-identity`. Keep its private key in your login Keychain. Both `make build` and `make install` use that certificate and fail if it becomes unavailable. A self-signed certificate keeps the designated requirement stable, but macOS Keychain still checks the code hash. A changed build can prompt for the shared vault key once even after Always Allow. For a stable team-based Keychain partition, use an Apple-issued signing identity from the same team across releases. An explicit Developer ID in `TINYJS_SIGN_IDENTITY` takes precedence. Without either setting, builds use ad hoc signing.
+
 The WebKit check opens a temporary test window and needs an active macOS desktop. Tests run with synthetic messages and local servers. Runtime dependency notices are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+## Local agent access
+
+[Connect Codex, Claude Code, Pi or OpenCode](docs/AGENT.md) through the bundled Go MCP server. Open **Settings → MCP** for the current access status, client commands and a prompt for your agent. Choose **Tiny Mail → Enable MCP until quit**. On first use, grant a session or permanent access to all accounts, or deny the request. The client can retrieve mail without more prompts and may send it to a cloud model. Choose **Tiny Mail → Revoke all MCP permissions** to stop access and clear saved grants. The adapter can also prepare an account form or open the provider’s rules page. Complete login and edits yourself.
 
 ## Local diagnostics
 

@@ -153,5 +153,11 @@ export function createCache(db:Database) {
     }
   }
 
-  return {folders,forget,cached,savePage,body,changed,close:()=>db.close()};
+  function markFolderRead(address:string,folder:string,validity:number,through:number) {
+    sql("UPDATE headers SET content=json_set(content,'$.unread',json('false')) "+
+      "WHERE account=? AND folder=? AND validity=? AND uid<=? AND json_extract(content,'$.unread')=1",
+      address,folder,validity,through);
+  }
+
+  return {folders,forget,cached,savePage,body,changed,markFolderRead,close:()=>db.close()};
 }

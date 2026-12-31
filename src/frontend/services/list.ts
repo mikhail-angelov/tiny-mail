@@ -1,4 +1,5 @@
 import { batch, computed, signal } from "@preact/signals-core";
+import type { Viewport } from "./context.ts";
 import type { Cursor, MailError, Message, Source, VerifiedRange } from "../../shared/contract.ts";
 import { PAGE_SIZE } from "../../shared/contract.ts";
 
@@ -88,6 +89,37 @@ export class MessageList {
     const ids=new Set(rows.slice(Math.min(start,end),Math.max(start,end)+1).map(key));
     this.highlight.value={ids,focus:key(m)};
   }
+  // Use visible rows on both sides of the change. Pending trash still exists
+  // in the server pages until the undo period ends.
+  keepPosition<T>(viewport:Viewport,change:()=>T):T {
+    const rows=this.messages;
+    const top=viewport.top;
+    const focus=rows.findIndex(m=>key(m)===this.selection);
+    const visible=focus>=0 && this.start+focus+1>top && this.start+focus<top+viewport.capacity;
+    const index=visible?focus:Math.floor(top)-this.start;
+    const anchor=rows[index];
+    const offset=this.start+index-top;
+    return batch(()=>{
+      const result=change();
+      const updated=this.messages;
+      if (!updated.length) return result;
+      const positions=new Map(updated.map((m,i)=>[key(m),i]));
+      // Prefer the next surviving row, then the previous one at the end.
+      if (focus>=0 && !this.selected) {
+        const neighbor=rows.slice(focus+1).find(m=>positions.has(key(m))) ??
+          rows.slice(0,focus).findLast(m=>positions.has(key(m)));
+        if (neighbor) this.select(neighbor);
+      }
+      const target=visible?this.selected:anchor;
+      const position=target && positions.get(key(target));
+      if (position!==undefined) {
+        const next=Math.max(0,this.start+position-offset);
+        if (next!==top) viewport.top=next;
+      }
+      return result;
+    });
+  }
+
   private prune() {
     const current=this.highlight.value;
     if (!current.ids.size) return;

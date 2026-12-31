@@ -45,6 +45,7 @@ function collect() {
   run("go",["test","-c","-o",join(work,".build/bridge-test"),"."],"imap");
   run("go",["test","-count=1","-covermode=atomic","-cover","./...","-args","-test.gocoverdir="+goData],"imap");
   run("go",["build","-cover","-covermode=atomic","-o",join(work,"executables/mail-sync"),"."],"imap");
+  run("go",["build","-cover","-covermode=atomic","-o",join(work,"executables/tiny-mail-mcp"),"./cmd/tiny-mail-mcp"],"imap");
 
   writeFileSync(join(work,"save.mjs"),`
     import { writeFileSync } from "node:fs";

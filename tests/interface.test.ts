@@ -36,6 +36,7 @@ test("mail interface with simulated native bridge",async t=>{
   const inbox = {...source,folder:"INBOX"};
   const requests:PageRequest[] = [];
   const changes:Change[] = [];
+  const markedFolders:{address:string;folder:string}[]=[];
   const sent:Submission[] = [];
   const links:string[] = [];
   let layout:Appearance={theme:"dark",sidebar:210,list:310};
@@ -47,8 +48,11 @@ test("mail interface with simulated native bridge",async t=>{
   const drafts=new Map<string,SavedDraft>();
   const prefs={theme:"dark" as const,notifications:true,autoRead:false};
   const handlers:Handlers = {
+    mcpInfo:()=>({enabled:false,helper:null}),
+    takeSetup:()=>null,
     preferences:()=>prefs,savePreferences:()=>true,resetWidths:()=>true,openSettings:()=>{settingsOpened++;},
     saveDraft:data=>{drafts.set(data.draft,structuredClone(data));},
+    countDrafts:()=>drafts.size,
     listDrafts:()=>Array.from(drafts.values(),d=>({...d,updated:1})),
     resumeDraft:({draft})=>{const data=drafts.get(draft);assert.ok(data);return data;},
     discardDraft:({draft})=>{drafts.delete(draft);},
@@ -63,6 +67,10 @@ test("mail interface with simulated native bridge",async t=>{
       return {messages:filter==="unread" ? messages.filter(m=>m.unread) : messages,validity:5,next:before?0:6};
     },
     read:()=>delay ?? body,
+    markFolderRead(input) {
+      markedFolders.push(input);
+      return {validity:5,through:7,cacheError:false};
+    },
     changeMany:inputs=>Promise.all(inputs.map(input=>handlers.change(input))),
     change(input) {
       changes.push(input);
@@ -137,6 +145,28 @@ test("mail interface with simulated native bridge",async t=>{
     assert.equal(layout.sidebar,250);
     assert.ok(!document.body.classList.contains("resizing"));
     emit("resetWidths",true);
+  });
+
+  await t.test("server counts update without resetting the list or selection",async()=>{
+    const initial=requests.length;
+    const boxes=[{address,folders:[
+      {name:"INBOX",unseen:87,flagged:6},{name:"Work",unseen:4},
+      {name:"Bin",attrs:["\\Trash"],unseen:0},{name:"Sent",attrs:["\\Sent"],unseen:2}
+    ]}];
+    const subject=element("#subject").textContent;
+    emit("accounts",{accounts:boxes});
+    await setImmediate();
+    assert.equal(element('[data-folder="inbox"] .folder-count').textContent,"87");
+    assert.equal(element('[data-folder="unread"] .folder-count').textContent,"87");
+    assert.equal(element('[data-folder="flagged"] .folder-count').textContent,"6");
+    assert.equal(element('#accounts button[title="Work"] .folder-count').textContent,"4");
+    assert.equal(element('[data-folder="sent"] .folder-count').textContent,"2");
+    assert.equal(document.querySelector('[data-folder="trash"] .folder-count'),null);
+    emit("accounts",{accounts});
+    await setImmediate();
+    assert.equal(document.querySelector("#accounts .folder-count"),null);
+    assert.equal(element("#subject").textContent,subject);
+    assert.equal(requests.length,initial);
   });
 
   await t.test("cache first, then scroll using the last consumed UID",async()=>{
@@ -294,6 +324,7 @@ test("mail interface with simulated native bridge",async t=>{
     t.mock.timers.tick(410);
     await setImmediate();
     assert.equal([...drafts.values()][0]?.body,"initial");
+    assert.equal(element("#local-drafts .folder-count").textContent,"1");
     button("#attach");
     await setImmediate();
     element("#draft","textarea").value="last edit";
@@ -349,6 +380,28 @@ test("mail interface with simulated native bridge",async t=>{
     await setImmediate();
     assert.equal(changes.at(-1)?.destination,"Bin");
     assert.equal(changes.at(-1)?.source.uid,6);
+  });
+
+  await t.test("mark whole folder targets one account from the sidebar or after select all",async()=>{
+    button('[data-folder="inbox"]');
+    await setImmediate();
+    press("a",true);
+    await setImmediate();
+    assert.equal(document.querySelector("#mark-folder-read"),null);
+    const work=element('#accounts button[title="Work"]');
+    work.dispatchEvent(new window.MouseEvent("contextmenu",{bubbles:true}));
+    assert.ok(element("#folder-menu","dialog").open);
+    assert.equal(markedFolders.length,0);
+    button("#folder-menu button");
+    await setImmediate();
+    assert.deepEqual(markedFolders,[{address,folder:"Work"}]);
+    button('#accounts button[title="Work"]');
+    await setImmediate();
+    press("a",true);
+    await setImmediate();
+    button("#mark-folder-read");
+    await setImmediate();
+    assert.deepEqual(markedFolders.at(1),{address,folder:"Work"});
   });
 
   await t.test("search, keyboard shortcuts, filtered folders and settings shortcut",async()=>{

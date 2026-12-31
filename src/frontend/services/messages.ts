@@ -3,6 +3,7 @@ import type { MailError, Source } from "../../shared/contract.ts";
 
 export const fullDate = dateFormat({ dateStyle: "long", timeStyle: "short" });
 export const errors = {
+  get alreadyConnected(){return t("Этот ящик уже подключён.");},
   get removal(){return t("Очистка не завершена. Выберите ящик и повторите отключение.");},
   get invalid(){return t("Неверные параметры запроса.");},
   get uncertain(){return t("Сервер не подтвердил операцию. Проверьте состояние папки перед повтором.");},
@@ -21,6 +22,7 @@ export const errors = {
   get microsoft(){return t("Не удалось войти. Проверьте адрес, доступ по IMAP и повторите вход в Microsoft.");},
   get clientId(){return t("Проверьте Application (client) ID, поддержку личных аккаунтов и разрешение public client flows в Entra.");},
   get network(){return t("Сервер не ответил. Проверьте соединение.");},
+  get keychain(){return t("Не удалось открыть хранилище паролей. Нажмите «Обновить», чтобы повторить.");},
   get local(){return t("Проверьте доступ Tiny Mail к Связке ключей и кешу.");},
   get provider(){return t("Поддерживаются Gmail, Mail.ru, Яндекс и личные ящики Microsoft.");},
   get inbox(){return t("Не удалось открыть папку.");},

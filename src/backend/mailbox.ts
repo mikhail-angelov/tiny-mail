@@ -1,5 +1,5 @@
 import type { Body, Change, ChangeResult, MailError, Message, Page, PageRequest, Query, Result, Source } from "../shared/contract.ts";
-import type { Accounts, Cache, FetchPage, Sync } from "./state.ts";
+import type { Account, Accounts, Cache, FetchPage, Sync } from "./state.ts";
 import type { Key, RemotePage, Response, Send } from "./protocol.ts";
 import { PAGE_SIZE, rawDocument } from "../shared/contract.ts";
 
@@ -29,6 +29,30 @@ export function mergePage({address,folder}:Query, data:RemotePage, known:Message
   return {...data, messages, next:data.next || 0};
 }
 
+export function sameSession(accounts:Accounts,address:string,owner:Account,session:number|undefined) {
+  return accounts.get(address)===owner && !owner.removing && owner.session===session;
+}
+
+export async function remotePage(q:Query & {headersOnly?:boolean},accounts:Accounts,send:Send<"page">,limit:number,
+  known:Message[]=[],signal?:AbortSignal):Promise<Result<RemotePage>> {
+  const owner=accounts.get(q.address);
+  if (!owner?.connected || owner.removing) return {error:"offline"};
+  const session=owner.session;
+  let before=q.before, generation=q.validity || known[0]?.validity || 0;
+  while (true) {
+    const data=await send({...q,op:"page",limit,before,validity:generation,
+      known:known.filter(m=>m.validity===generation).map(m=>m.uid)});
+    if (signal?.aborted || !owner.connected || !sameSession(accounts,q.address,owner,session)) return {error:"offline"};
+    if (data.error) return data;
+    if (before && generation!==data.validity) return {error:"expired"};
+    if (data.messages.length || !data.next) return data;
+    // Cross ranges containing only deleted mail without repeating a cursor.
+    if (!validUID(data.next) || data.next>=(before ?? 2**32) || !validUID(data.validity)) return {error:"expired"};
+    before=data.next;
+    generation=data.validity;
+  }
+}
+
 export async function fetchPage(q:Query, {accounts,cache,send}:{accounts:Accounts;cache:Pick<Cache,"cached"|"savePage">;send:Send<"page">}):Promise<Result<Page>> {
   const a = accounts.get(q.address);
   if (!a?.connected || a.removing) return {error:"offline"};
@@ -37,18 +61,8 @@ export async function fetchPage(q:Query, {accounts,cache,send}:{accounts:Account
   if (!q.query) {
     try { const saved = cache.cached(q); if (!saved.error) known = saved.messages.filter(m=>!rawDocument.test(m.preview)); } catch { /* read directly */ }
   }
-  const validity = q.validity || known[0]?.validity || 0;
-  let data, before = q.before, generation = validity;
-  while (true) {
-    data = await send({...q,op:"page",limit:PAGE_SIZE,before,validity:generation,
-      known:known.filter(m => m.validity === generation).map(m => m.uid)});
-    if (accounts.get(q.address) !== a || a.removing || a.session!==session) return {error:"offline"};
-    // Background INBOX sync also has to cross ranges containing only Deleted.
-    if (data.error || data.messages.length || !validUID(data.next) ||
-        data.next >= (before || 2**32) || !validUID(data.validity)) break;
-    before = data.next;
-    generation = data.validity;
-  }
+  const data=await remotePage(q,accounts,send,PAGE_SIZE,known);
+  if (!a.connected || !sameSession(accounts,q.address,a,session)) return {error:"offline"};
   if (data.error) return data;
   const page = mergePage(q,data,known);
   page.verified = {address:q.address,folder:q.folder,before:q.before,validity:page.validity,
@@ -162,7 +176,7 @@ export async function getBody(q:Key,{accounts,cache,send}:{accounts:Accounts;cac
   try { saved = cache.body(q); } catch { /* cache unavailable */ }
   if (saved?.attachments && !saved.legacy && (saved.html || !rawDocument.test(saved.text))) return saved;
   const data = await send({...q,op:"read"});
-  if (accounts.get(q.address)!==owner || owner.removing || owner.session!==session) return {error:"expired"};
+  if (!sameSession(accounts,q.address,owner,session)) return {error:"expired"};
   if (data.error) return data.error==="expired" ? data : saved || data;
   const body = data;
   try { cache.body(q,body); } catch { /* already received from IMAP */ }

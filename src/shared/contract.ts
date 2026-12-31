@@ -1,14 +1,14 @@
 export const PAGE_SIZE = 50;
 export const errorCodes = [
-  "invalid","removal","recipient","format","smtpLogin","submission","file","size",
-  "destination","write","readonly","unsupportedMove","login","network","local",
+  "alreadyConnected","invalid","removal","recipient","format","smtpLogin","submission","file","size",
+  "destination","write","readonly","unsupportedMove","login","network","local","keychain",
   "provider","microsoft","clientId","inbox","folders","busy","offline","expired","search"
 ] as const;
 export type MailError = typeof errorCodes[number];
 export type Failure = {error:MailError; outcome?:"unknown"|"rejected"};
 export type Result<T = object> = (T & {error?:never}) | Failure;
 export type Filter = ""|"unread"|"flagged";
-export interface Folder { name:string; sep?:string; attrs?:string[]|null }
+export interface Folder { name:string; sep?:string; attrs?:string[]|null; unseen?:number; total?:number; flagged?:number }
 export interface AccountInfo {
   address:string; folders:Folder[]; updated?:number|undefined; error?:MailError|undefined;
   idle?:boolean|undefined; busy?:boolean|undefined; removing?:boolean|undefined;
@@ -49,9 +49,14 @@ export interface SavedDraft extends Draft, Letter {
 }
 export type DraftTitle = Pick<SavedDraft,"draft"|"address"|"subject"|"to"|"uncertain"> & {updated:number};
 export interface Submission extends Draft, Letter {retry?:boolean; fileIDs:string[]; forward:Source|null}
-export interface Credentials {address:string; password:string}
+export interface Credentials {address:string; password:string; replace?:boolean}
 export interface Update {accounts:AccountInfo[]; changed?:string|undefined; initial?:boolean}
-export interface Events {preferences:Preferences;resetWidths:boolean;accounts:Update; showInbox:string; link:number}
+export interface McpInfo {enabled:boolean; helper:string|null; trusted?:string[]}
+export type McpDecision="session"|"always"|"deny";
+export interface McpPrompt {
+  client:string; action:string; detail:string; remember:boolean; language:Language;
+}
+export interface Events {mcpInfo:McpInfo;accountSetup:boolean;preferences:Preferences;resetWidths:boolean;accounts:Update; showInbox:string; link:number}
 type Rpc<I,O> = {input:I; output:O};
 export interface Appearance {
   theme:"system"|"light"|"dark";
@@ -71,22 +76,26 @@ export interface Methods {
   savePreferences:Rpc<Preferences,boolean>;
   resetWidths:Rpc<void,boolean>;
   openSettings:Rpc<void,void>;
+  mcpInfo:Rpc<void,McpInfo>;
+  takeSetup:Rpc<void,string|null>;
   appearance:Rpc<void,Appearance>;
   saveAppearance:Rpc<Appearance,boolean>;
   status:Rpc<void,AccountInfo[]>;
   page:Rpc<PageRequest,Result<Page>>;
   read:Rpc<Source,Result<Body>>;
   refresh:Rpc<void,void>;
-  startMicrosoft:Rpc<{address:string;clientId:string},Result<{id:string;code:string}>>;
+  startMicrosoft:Rpc<{address:string;clientId:string;replace?:boolean},Result<{id:string;code:string}>>;
   finishMicrosoft:Rpc<{id:string},Result<{pending?:boolean;syncError?:MailError|undefined}>>;
   connect:Rpc<Credentials,Result<{syncError?:MailError|undefined}>>;
   disconnect:Rpc<{address:string},Result>;
   change:Rpc<Change,ChangeResult>;
+  markFolderRead:Rpc<{address:string;folder:string},Result<{validity:number;through:number;cacheError:boolean}>|null>;
   changeMany:Rpc<Change[],ChangeResult[]>;
   link:Rpc<{url:string},boolean>;
   attachment:Rpc<{source:Source;index:number;preview:boolean},Result<{cancelled?:boolean}>>;
   beginDraft:Rpc<void,string>;
   saveDraft:Rpc<SavedDraft,void>;
+  countDrafts:Rpc<void,number>;
   listDrafts:Rpc<void,DraftTitle[]>;
   resumeDraft:Rpc<Draft,SavedDraft>;
   discardDraft:Rpc<Draft,void>;

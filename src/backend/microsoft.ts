@@ -11,7 +11,7 @@ const device=v.object({device_code:text,user_code:text,expires_in:seconds,interv
 const tokens=v.object({access_token:text,refresh_token:v.optional(text),expires_in:seconds});
 const stored=v.object({clientId:client,refreshToken:text});
 type Connect=(input:Credentials,secret:string)=>Promise<Methods["connect"]["output"]>;
-type Flow={id:string;address:string;clientId:string;deviceCode:string;expires:number;interval:number;next:number};
+type Flow={id:string;replace:boolean;address:string;clientId:string;deviceCode:string;expires:number;interval:number;next:number};
 
 async function post(http:typeof fetch,path:"devicecode"|"token",fields:Record<string,string>) {
   try {
@@ -47,19 +47,22 @@ function failure(raw:unknown) {
 // window can authorize one mailbox at a time. No polling after it closes.
 export function microsoftAuth(secrets:Pick<TinySecrets,"get"|"set">,connect:Connect,http=fetch,now=Date.now) {
   let flow:Flow|undefined;
+  let attempt=0;
   const access=new Map<string,{token:string;until:number}>();
   const refreshing=new Map<string,Promise<string|null>>();
 
-  const start:Api<"startMicrosoft">["startMicrosoft"]=async ({address,clientId})=>{
+  const start:Api<"startMicrosoft">["startMicrosoft"]=async ({address,clientId,replace})=>{
     if (typeof address!=="string" || !v.is(v.pipe(v.string(),v.email()),address) || provider(address)!=="microsoft") return {error:"provider"};
     if (!v.is(client,clientId)) return {error:"clientId"};
+    const current=++attempt;
     flow=undefined;
     const raw=await post(http,"devicecode",{client_id:clientId,scope});
+    if (attempt!==current) return {error:"microsoft"};
     const result=v.safeParse(device,raw);
     if (!result.success) return failure(raw);
     const {device_code,user_code,expires_in,interval}=result.output;
     const id=crypto.randomUUID();
-    flow={id,address:address.trim().toLowerCase(),clientId,deviceCode:device_code,
+    flow={id,replace:replace===true,address:address.trim().toLowerCase(),clientId,deviceCode:device_code,
       expires:now()+expires_in*1000,interval:interval*1000,next:now()+interval*1000};
     return {id,code:user_code};
   };
@@ -87,7 +90,7 @@ export function microsoftAuth(secrets:Pick<TinySecrets,"get"|"set">,connect:Conn
     const data=readTokens(raw);
     if (!data?.refresh_token) return failure(raw);
     const secret=JSON.stringify({clientId,refreshToken:data.refresh_token});
-    const result=await connect({address,password:data.access_token},secret);
+    const result=await connect({address,password:data.access_token,replace:current.replace},secret);
     if (result.error==="login") return {error:"microsoft"};
     if (!result.error) remember(address,data);
     return result;

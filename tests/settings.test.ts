@@ -30,7 +30,10 @@ test("Tiny Mail settings window",async t=>{
   const removed:string[]=[];
   let prefs:Preferences={theme:"system",autoRead:true,notifications:true};
   let resets=0;
-  const handlers:Pick<Handlers,"status"|"connect"|"startMicrosoft"|"finishMicrosoft"|"disconnect"|"preferences"|"savePreferences"|"notifications"|"resetWidths"|"link">={
+  let setup:string|null=null;
+  const handlers:Pick<Handlers,"mcpInfo"|"takeSetup"|"status"|"connect"|"startMicrosoft"|"finishMicrosoft"|"disconnect"|"preferences"|"savePreferences"|"notifications"|"resetWidths"|"link">={
+    mcpInfo:()=>({enabled:false,helper:"/Applications/Tiny Mail.app/Contents/Helpers/tiny-mail-mcp"}),
+    takeSetup:()=>{const address=setup;setup=null;return address;},
     status:()=>[{address,folders:[]}],
     startMicrosoft:({address,clientId})=>address==="test@hotmail.com" && clientId==="test-app"?{id:"flow",code:"EXAMPLE"}:{error:"clientId"},
     finishMicrosoft:({id})=>id==="flow"?{pending:true}:{error:"microsoft"},
@@ -49,7 +52,9 @@ test("Tiny Mail settings window",async t=>{
         return handlers[name](input);
       },
       on(name:string,fn:(detail:unknown)=>void) {
-        events.addEventListener(name,event=>{if(event instanceof window.CustomEvent) fn(event.detail);});
+        const handler=(event:Event)=>{if(event instanceof window.CustomEvent) fn(event.detail);};
+        events.addEventListener(name,handler);
+        return ()=>events.removeEventListener(name,handler);
       }
     }}
   });
@@ -79,6 +84,87 @@ test("Tiny Mail settings window",async t=>{
     button("#reset-widths");
     await setImmediate();
     assert.equal(resets,1);
+  });
+
+  await t.test("MCP guide shows the live menu state and copies only the chosen client command",async()=>{
+    const helper="/Applications/Tiny Mail.app/Contents/Helpers/tiny-mail-mcp";
+    let copied="";
+    Object.defineProperty(window.navigator,"clipboard",{value:{writeText:async (text:string)=>{copied=text;}}});
+    button("#mcp-tab");
+    await setImmediate();
+    assert.equal(element("#mcp-pane").hidden,false);
+    assert.equal(element("#mcp-status").textContent,"Выключен");
+    button("#mcp-pane .mcp-copy button");
+    await setImmediate();
+    assert.equal(copied,"codex mcp add tiny-mail -- '"+helper+"'");
+    assert.match(element("#mcp-pane").textContent,/Contents\/Resources\/AGENT\.md.*prepare_account/);
+    emit("mcpInfo",{enabled:true,helper});
+    await setImmediate();
+    assert.equal(element("#mcp-status").textContent,"Включён до выхода");
+    assert.match(element("#mcp-pane").textContent,/Пароль для MCP не нужен/);
+    for (const [client,text] of [
+      ["claude","claude mcp add --transport stdio --scope local tiny-mail -- '"+helper+"'"],
+      ["pi","pi mcp add tiny-mail -- '"+helper+"'"],
+      ["opencode",JSON.stringify({mcp:{"tiny-mail":{type:"local",command:[helper],timeout:120000}}},null,2)],
+      ["stdio",helper]
+    ] as const) {
+      element("#mcp-client","select").value=client;
+      dispatch("#mcp-client","change");
+      await setImmediate();
+      assert.equal(element("#mcp-pane code").textContent,text);
+      button("#mcp-pane .mcp-copy button");
+      await setImmediate();
+      assert.equal(copied,text);
+      if (client==="opencode") {
+        assert.match(element("#mcp-pane").textContent,/opencode\.json/);
+        assert.equal(element("#mcp-pane details code").textContent,"opencode mcp add tiny-mail -- '"+helper+"'");
+      }
+    }
+    emit("mcpInfo",{enabled:false,helper});
+    await setImmediate();
+    assert.equal(element("#mcp-status").textContent,"Выключен");
+  });
+
+  await t.test("manual login and subsequent agent forms keep separate credentials",async()=>{
+    button("#accounts-tab");
+    button("#add");
+    await setImmediate();
+    element("#email","input").value="manual@gmail.com";
+    element("#password","input").value="synthetic";
+    setup="test@hotmail.com";
+    emit("accountSetup",true);
+    await setImmediate();
+    assert.equal(element("#email","input").value,"manual@gmail.com");
+    button("#cancel");
+    await setImmediate();
+    assert.equal(element("#email","input").value,"test@hotmail.com");
+    element("#client-id","input").value="test-app";
+    dispatch("form","submit");
+    await setImmediate();
+    assert.equal(element(".device code").textContent,"EXAMPLE");
+    setup="next@gmail.com";
+    emit("accountSetup",true);
+    await setImmediate();
+    assert.equal(element("#email","input").value,"test@hotmail.com");
+    button("#cancel");
+    await setImmediate();
+    assert.equal(element("#email","input").value,"next@gmail.com");
+    assert.equal(element("#password","input").value,"");
+    assert.equal(document.querySelector(".device"),null);
+    assert.equal(element("button[type=submit]").textContent,"Подключить");
+    button("#cancel");
+    await setImmediate();
+  });
+
+  await t.test("agent prepares the address without providing credentials",async()=>{
+    setup="new@gmail.com";
+    emit("accountSetup",true);
+    await setImmediate();
+    assert.ok(!element("#accounts-pane").hidden);
+    assert.equal(element("#email","input").value,"new@gmail.com");
+    assert.equal(element("#password","input").value,"");
+    button("#cancel");
+    await setImmediate();
   });
 
   await t.test("update password for the selected mailbox and remove only that account",async()=>{

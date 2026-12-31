@@ -25,6 +25,36 @@ func writeResult(err error, atomic bool) result {
 	return result{"error": "write", "outcome": "unknown"}
 }
 
+func (q request) writesMailbox() bool {
+	return q.Op == "seen" || q.Op == "move" || q.Op == "markFolderRead"
+}
+
+func markFolderRead(c *imapclient.Client, box *imap.SelectData) result {
+	if box.ReadOnly || box.UIDValidity == 0 {
+		return result{"error": "readonly"}
+	}
+	var through imap.UID
+	if box.NumMessages > 0 {
+		// Freeze the range at SELECT. A wildcard would include later deliveries.
+		if box.UIDNext > 1 {
+			through = box.UIDNext - 1
+		} else {
+			last, err := c.Fetch(imap.SeqSetNum(box.NumMessages), &imap.FetchOptions{UID: true}).Collect()
+			if err != nil || len(last) != 1 || last[0].UID == 0 {
+				return result{"error": "expired"}
+			}
+			through = last[0].UID
+		}
+		var set imap.UIDSet
+		set.AddRange(1, through)
+		err := c.Store(set, &imap.StoreFlags{Op: imap.StoreFlagsAdd, Flags: []imap.Flag{imap.FlagSeen}, Silent: true}, nil).Close()
+		if err != nil {
+			return writeResult(err, false)
+		}
+	}
+	return result{"outcome": "confirmed", "validity": box.UIDValidity, "through": through}
+}
+
 func changeMessage(c *imapclient.Client, q request) result {
 	set := imap.UIDSetNum(q.UID)
 	items, err := c.Fetch(set, &imap.FetchOptions{UID: true}).Collect()

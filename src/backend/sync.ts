@@ -26,6 +26,10 @@ export function schedule(a:Account,address:string,sync:Sync,delay:number) {
   a.timer = setTimeout(()=>sync(address),delay);
 }
 
+function needsUser(a:Account) {
+  return a.error==="login" || a.error==="provider" || a.error==="keychain";
+}
+
 function incoming(a:Account,page:Page) {
   const previous = a.validity===page.validity ? a.highest : undefined;
   a.highest = Math.max(previous ?? 0,...page.messages.map(m=>m.uid));
@@ -38,10 +42,22 @@ export function synchronizer({accounts,send,secrets,cache,fetchPage,publish,noti
   function event(message:WorkerEvent) {
     for (const address of message.event==="stopped" ? accounts.keys() : [message.account]) {
       const a = accounts.get(address);
-      if (!a || a.removing || a.error==="login" || a.error==="provider") continue;
-      if (message.event==="unseen") {
-        if (a.unseen!==message.count) {
-          a.unseen=message.count;
+      if (!a || a.removing || needsUser(a)) continue;
+      if (message.event==="counts") {
+        let changed=false;
+        for (const update of message.folders) {
+          const index=a.folders.findIndex(f=>f.name===update.name);
+          const old=a.folders[index];
+          if (!old && update.name!=="INBOX") continue;
+          const next={...old,...update};
+          if (old && old.unseen===next.unseen && old.total===next.total && old.flagged===next.flagged) continue;
+          if (!changed) a.folders=a.folders.slice();
+          a.folders[old?index:a.folders.length]=next;
+          changed=true;
+        }
+        if (changed) {
+          try { cache.folders(address,a.folders); }
+          catch { void log?.("cache","local"); }
           publish();
         }
         continue;
@@ -59,14 +75,14 @@ export function synchronizer({accounts,send,secrets,cache,fetchPage,publish,noti
     if (a.connected) return send({op:"folders",address});
     let password;
     try { password=await secrets.get(address); }
-    catch (error) { return {error:error instanceof Error && error.message==="network"?"network":"local"}; }
+    catch (error) { return {error:error instanceof Error && error.message==="network"?"network":"keychain"}; }
     if (!password) return {error:"login"};
     return send({op:"login",address,password});
   }
 
   function finish(a:Account,address:string) {
     a.busy=false;
-    const permanent = a.error==="login" || a.error==="provider";
+    const permanent = needsUser(a);
     if (a.error) pause(a);
     publish(a.error ? undefined : address);
     if (permanent) a.pending=undefined;

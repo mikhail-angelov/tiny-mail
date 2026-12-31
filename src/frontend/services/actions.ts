@@ -1,16 +1,17 @@
 import { t } from "./i18n.ts";
-import { batch, computed, signal } from "@preact/signals-core";
+import { computed, signal } from "@preact/signals-core";
 import type { Api, Change, ChangeResult, Folder, Message } from "../../shared/contract.ts";
 import type { Context, Reader, Viewport } from "./context.ts";
 import { key } from "./list.ts";
 import { errors, source } from "./messages.ts";
 
 type Actions = Context & Pick<Reader,"reconcile"|"openMessage"> & {
-  api:Api<"change"|"changeMany">;viewport:Viewport;notify:(text:string)=>void;
-  role:(f:Folder)=>string;refresh:(keep:boolean)=>Promise<void>;
+  api:Api<"change"|"changeMany"|"markFolderRead">;viewport:Viewport;notify:(text:string)=>void;
+  role:(f:Folder)=>string;refresh:()=>Promise<void>;
 };
 
 export function createActions({api,viewport,notify,model,getAccounts,getScope,role,refresh,reconcile,openMessage}:Actions) {
+  const markingFolder=signal(false);
   const writes=signal(new Set<string>());
   function destination(selected:Message,type:string) {
     const folders = getAccounts().find(a => a.address===selected.account)?.folders || [];
@@ -25,7 +26,7 @@ export function createActions({api,viewport,notify,model,getAccounts,getScope,ro
     const selected=model.selected;
     const items=model.chosen;
     const many=items.length>1;
-    const busy=items.some(m=>writes.value.has(key(m)));
+    const busy=markingFolder.value || items.some(m=>writes.value.has(key(m)));
     const unread=items.some(m=>m.unread);
     const sameAccount=items.every(m=>m.account===selected?.account);
     const folders=sameAccount?getAccounts().find(a=>a.address===selected?.account)?.folders ?? []:[];
@@ -39,6 +40,37 @@ export function createActions({api,viewport,notify,model,getAccounts,getScope,ro
     const inTrash=items.some(m=>m.folder===destination(m,"trash"));
     return {selected,many,busy,unread,sameAccount,targets,archiveDisabled,missing,inTrash};
   });
+
+  async function markFolderRead(address:string,folder:string) {
+    if (markingFolder.value || writes.value.size) return;
+    markingFolder.value=true;
+    try {
+      const result=await api.markFolderRead({address,folder});
+      if (!result) return;
+      if (result.error) {
+        const unknown=result.outcome==="unknown" || result.error==="offline" || result.error==="network";
+        notify(unknown?errors.uncertain:errors[result.error]);
+        if (unknown) await refresh();
+        return;
+      }
+      const applied=new Map<string,boolean>();
+      for (const page of model.pages) {
+        for (const m of page.messages) {
+          if (m.account===address && m.folder===folder && m.validity===result.validity && m.uid<=result.through)
+            applied.set(key(m),false);
+        }
+      }
+      const unreadOnly=getScope().type==="unread";
+      model.keepPosition(viewport,()=>model.apply(applied,unreadOnly));
+      if (applied.size) reconcile();
+      notify(result.cacheError?errors.cache:t("Письма в папке отмечены прочитанными"));
+      if ((unreadOnly && applied.size) || result.cacheError) await refresh();
+    } catch {
+      notify(errors.uncertain);
+    } finally { markingFolder.value=false; }
+  }
+
+  const folderBusy=computed(()=>markingFolder.value || writes.value.size>0);
 
   async function apply(changes:Change[],automatic=false) {
     const scope=getScope(), query=model.query;
@@ -63,7 +95,7 @@ export function createActions({api,viewport,notify,model,getAccounts,getScope,ro
       else unknown++;
     }
     const confirmed=applied.size;
-    batch(()=>{
+    model.keepPosition(viewport,()=>{
       writes.value=remaining;
       model.setPending(changes.map(c=>key(c.source)),false);
       model.apply(applied,!automatic && getScope().type==="unread");
@@ -74,9 +106,12 @@ export function createActions({api,viewport,notify,model,getAccounts,getScope,ro
       else notify(t("Выполнено: ")+confirmed+t(" · Ошибок: ")+failed+t(" · Нет подтверждения: ")+unknown);
     } else if (cacheError) notify(errors.cache);
     else if (first.destination) notify(changes.length===1?t("Перемещено в «")+first.destination+"»":t("Перемещено писем: ")+confirmed);
+    // A confirmed move publishes an inbox sync. Refill an exhausted list
+    // immediately, but avoid fetching the same populated inbox twice.
+    const inbox=!query && (scope.type==="inbox" || scope.folder==="INBOX");
     if (scope===getScope() && query===model.query && (reload || (!automatic && confirmed &&
-        (first.destination || scope.type==="unread") && viewport.top<30))) {
-      await refresh(automatic || !reload);
+        (first.destination || scope.type==="unread") && (!model.messages.length || (!inbox && viewport.top<30))))) {
+      await refresh();
     }
   }
 
@@ -113,13 +148,10 @@ export function createActions({api,viewport,notify,model,getAccounts,getScope,ro
     notify(t("Удаление отменено"));
   }
   function queue(changes:Change[]) {
-    const index=model.messages.findIndex(m=>model.includes(m));
-    model.setPending(changes.map(c=>key(c.source)),true);
+    model.keepPosition(viewport,()=>model.setPending(changes.map(c=>key(c.source)),true));
     pending.push({changes,deadline:Date.now()+8000,timer:setTimeout(()=>finish(changes,false),8000)});
     updateUndo();
-    const next=model.messages[index] ?? model.messages.at(-1);
-    if (next) void openMessage(next);
-    else reconcile();
+    reconcile();
   }
   function change(action:"seen"|"move"|"trash"|"archive",dest?:string) {
     const items=model.chosen;
@@ -152,5 +184,5 @@ export function createActions({api,viewport,notify,model,getAccounts,getScope,ro
   }
   const undo=()=>finish(pending.at(-1)?.changes,true);
   const commit=()=>finish(pending.at(-1)?.changes,false);
-  return {toolbar,change,undoLabel,undo,commit,markRead};
+  return {toolbar,markFolderRead,folderBusy,change,undoLabel,undo,commit,markRead};
 }

@@ -43,7 +43,10 @@ export function sourcesFor(scope:Scope,accounts:AccountInfo[],role:(f:Folder)=>s
 
 export function accountUpdate(scope:Scope,query:string,old:AccountInfo[],data:Update) {
   const {accounts} = data;
-  const folders = (list:AccountInfo[]) => JSON.stringify(list.map(a=>[a.address,a.folders,a.removing]));
+  // A badge change must not reload the list or move the selection.
+  const folders = (list:AccountInfo[]) => JSON.stringify(list.map(a=>[
+    a.address,a.folders.map(f=>[f.name,f.sep,f.attrs]),a.removing
+  ]));
   const changed = folders(old)!==folders(accounts);
   const inbox = !query && (scope.type==="inbox" || scope.folder==="INBOX");
   const missing = !!scope.address && !accounts.some(a=>a.address===scope.address);

@@ -33,6 +33,7 @@ export function MailWindow({drafts,appearance,listRef,openSettings}:Props) {
   }
 
   function keydown(event:KeyboardEvent) {
+    if (document.querySelector("#folder-menu[open]")) return;
     if (event.metaKey && (event.code==="Comma" || event.key===",")) {
       event.preventDefault();
       openSettings();

@@ -1,14 +1,19 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"flag"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
@@ -18,6 +23,23 @@ import (
 )
 
 func localClient(t *testing.T) (*imapclient.Client, *imapmemserver.User) {
+	t.Helper()
+	return localClientWithFetch(t, nil)
+}
+
+type checkedFetch struct {
+	imapserver.SessionMove
+	check func(*imap.FetchOptions) error
+}
+
+func (s checkedFetch) Fetch(w *imapserver.FetchWriter, nums imap.NumSet, opts *imap.FetchOptions) error {
+	if err := s.check(opts); err != nil {
+		return err
+	}
+	return s.SessionMove.Fetch(w, nums, opts)
+}
+
+func localClientWithFetch(t *testing.T, check func(*imap.FetchOptions) error) (*imapclient.Client, *imapmemserver.User) {
 	t.Helper()
 	mem := imapmemserver.New()
 	user := imapmemserver.NewUser("test", "local")
@@ -29,6 +51,9 @@ func localClient(t *testing.T) (*imapclient.Client, *imapmemserver.User) {
 	srv := imapserver.New(&imapserver.Options{
 		InsecureAuth: true, Caps: imap.CapSet{imap.CapIMAP4rev1: {}, imap.CapMove: {}, imap.CapUIDPlus: {}},
 		NewSession: func(*imapserver.Conn) (imapserver.Session, *imapserver.GreetingData, error) {
+			if check != nil {
+				return checkedFetch{mem.NewSession().(imapserver.SessionMove), check}, nil, nil
+			}
 			return mem.NewSession(), nil, nil
 		},
 	})
@@ -58,6 +83,54 @@ func deliver(t *testing.T, user *imapmemserver.User, raw string, flags ...imap.F
 		t.Fatal(err)
 	}
 	return request{Op: "read", Folder: "INBOX", Validity: data.UIDValidity, UID: data.UID}
+}
+
+func TestMarkFolderRead(t *testing.T) {
+	q, ok := decode([]byte(`{"serial":1,"address":"test","folder":"INBOX","op":"markFolderRead"}`))
+	if !ok {
+		t.Fatal("missing operation")
+	}
+	if _, ok := decode([]byte(`{"serial":1,"address":"test","folder":"INBOX","op":"markFolderRead","query":"abc"}`)); ok {
+		t.Fatal("must not widen a filtered request")
+	}
+	c, user := mailbox(t)
+	if got := execute(c, q); got["through"] != imap.UID(0) {
+		t.Fatal(got)
+	}
+	if err := user.Create("Work", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := user.Append("Work", strings.NewReader("\r\nother"), &imap.AppendOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	deliver(t, user, "\nflagged", imap.FlagFlagged)
+	for i := 0; i < 1700; i++ {
+		deliver(t, user, "\nbody")
+	}
+	got := execute(c, q)
+	if got["outcome"] != "confirmed" || got["through"] != imap.UID(1701) {
+		t.Fatal(got)
+	}
+	if n, err := countFlagged(c); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	for folder, want := range map[string]uint32{"INBOX": 0, "Work": 1} {
+		s, err := c.Status(folder, &imap.StatusOptions{NumUnseen: true}).Wait()
+		if err != nil || s.NumUnseen == nil || *s.NumUnseen != want {
+			t.Fatalf("%s: %v %v", folder, s, err)
+		}
+	}
+	box, err := c.Select("INBOX", nil).Wait()
+	if err != nil {
+		t.Fatal(err)
+	}
+	deliver(t, user, "\nlater")
+	if got := markFolderRead(c, box); got["outcome"] != "confirmed" {
+		t.Fatal(got)
+	}
+	if rows := changedCounts(c, q); len(rows) != 1 || rows[0]["unseen"] != uint32(1) {
+		t.Fatal(rows)
+	}
 }
 
 func expectError(t *testing.T, r result, want string) {
@@ -99,6 +172,119 @@ Content-Disposition: attachment
 second
 --mix--
 `
+
+func TestAgentMailRuRequiresCompleteMIME(t *testing.T) {
+	for _, tc := range []string{"long", "missing", "invalid", "complete"} {
+		t.Run(tc, func(t *testing.T) {
+			c, user := localClientWithFetch(t, func(opts *imap.FetchOptions) error {
+				for _, s := range opts.BodySection {
+					if s.Specifier == imap.PartSpecifierMIME {
+						if tc == "missing" {
+							opts.BodySection = nil
+						}
+					} else if slices.Equal(s.Part, []int{2}) {
+						t.Error("agent attempted to fetch an attachment")
+						return errors.New("attachment forbidden")
+					}
+				}
+				return nil
+			})
+			if err := c.Login("test", "local").Wait(); err != nil {
+				t.Fatal(err)
+			}
+			prefix := ""
+			if tc == "long" {
+				prefix = "X-Padding: " + strings.Repeat("x", 9000) + "\n"
+			}
+			disposition := "attachment"
+			if tc == "invalid" {
+				disposition = "attachment; filename="
+			}
+			raw := "Subject: parts\nMIME-Version: 1.0\nContent-Type: multipart/mixed; boundary=part\n\n" +
+				"--part\nContent-Type: text/html\n\n<p>ordinary body</p>\n" +
+				"--part\nContent-Type: text/plain\n" + prefix + "Content-Disposition: " + disposition + "\n\nprivate attachment\n--part--\n"
+			q := deliver(t, user, raw)
+			q.Address = "test@bk.ru"
+			q.TextOnly = true
+			result := execute(c, q)
+			if result["error"] != nil && tc != "complete" {
+				return
+			}
+			expectError(t, result, "")
+			if strings.TrimSpace(result["text"].(string)) != "ordinary body" {
+				t.Fatal("agent returned the wrong part")
+			}
+		})
+	}
+}
+
+func TestMailRuKeepsAttachmentBeforeLongHeader(t *testing.T) {
+	c, user := mailbox(t)
+	q := deliver(t, user, "Subject: parts\nMIME-Version: 1.0\nContent-Type: multipart/mixed; boundary=part\n\n"+
+		"--part\nContent-Type: text/html\n\n<p>ordinary body</p>\n"+
+		"--part\nContent-Type: text/plain\nContent-Disposition: attachment; filename=note.txt\nX-Padding: "+
+		strings.Repeat("x", 9000)+"\n\nfirst file\n"+
+		"--part\nContent-Type: text/plain\nContent-Disposition: attachment; filename=other.txt\n\nsecond file\n--part--\n")
+	q.Address = "test@bk.ru"
+	page := execute(c, request{Op: "page", Address: q.Address, Folder: "INBOX", Limit: 1})
+	expectError(t, page, "")
+	rows := page["messages"].([]message)
+	if len(rows) != 1 || !strings.Contains(rows[0].Preview, "ordinary body") {
+		t.Error("wrong preview")
+	}
+	body := execute(c, q)
+	expectError(t, body, "")
+	files := body["attachments"].([]attachment)
+	if len(files) != 2 || files[0].Name != "note.txt" || files[1].Name != "other.txt" {
+		t.Error("lost attachment order")
+	}
+	q.TextOnly = true
+	expectError(t, execute(c, q), "format")
+	q.TextOnly = false
+	q.Op = "attachment"
+	q.File = filepath.Join(t.TempDir(), "note.txt")
+	expectError(t, execute(c, q), "")
+	contents, err := os.ReadFile(q.File)
+	if err != nil || strings.TrimSpace(string(contents)) != "first file" {
+		t.Error("wrong attachment downloaded")
+	}
+}
+
+func TestAgentReadsOnlyRequestedParts(t *testing.T) {
+	for _, headers := range []bool{true, false} {
+		c, user := localClientWithFetch(t, func(opts *imap.FetchOptions) error {
+			if headers && (opts.BodyStructure != nil || len(opts.BodySection) != 0) {
+				t.Error("header search requested MIME data")
+				return errors.New("MIME unavailable")
+			}
+			for _, part := range opts.BodySection {
+				if !part.Peek || part.Partial == nil {
+					t.Error("unexpected inline or non-PEEK fetch")
+					return errors.New("inline unavailable")
+				}
+			}
+			return nil
+		})
+		if err := c.Login("test", "local").Wait(); err != nil {
+			t.Fatal(err)
+		}
+		q := deliver(t, user, mixedMail)
+		if !headers {
+			q.TextOnly = true
+			body := execute(c, q)
+			expectError(t, body, "")
+			if body["html"] != nil || !strings.Contains(body["text"].(string), "Hello") {
+				t.Fatal("text projection")
+			}
+		}
+		page := execute(c, request{Op: "page", Folder: "INBOX", Limit: 1, HeadersOnly: true, Filter: "unread"})
+		expectError(t, page, "")
+		rows := page["messages"].([]message)
+		if len(rows) != 1 || !rows[0].Unread || rows[0].Preview != "" {
+			t.Fatal("unread header only")
+		}
+	}
+}
 
 func TestReadHTMLAndInlineParts(t *testing.T) {
 	for _, address := range []string{"test@ya.ru", "test@bk.ru"} {
@@ -428,4 +614,55 @@ func TestMislabeledHTMLDocument(t *testing.T) {
 	if body["text"] != plain || body["html"] != nil {
 		t.Fatal("literal text interpreted as HTML")
 	}
+}
+
+func TestAgentBridge(t *testing.T) {
+	if os.Getenv("TINY_MAIL_TEST_MCP") != "1" {
+		t.Skip("requires isolated Tiny.js backend")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	client := mcp.NewClient(&mcp.Implementation{Name: "tiny-mail-test", Version: "1"}, nil)
+	cs, err := client.Connect(ctx, &mcp.CommandTransport{Command: exec.CommandContext(ctx, "./executables/tiny-mail-mcp")}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+	call := func(name string, args map[string]any, want string) string {
+		t.Helper()
+		r, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
+		if err != nil {
+			t.Fatal(name, err)
+		}
+		if len(r.Content) != 1 {
+			t.Fatal(name, "missing result")
+		}
+		text := r.Content[0].(*mcp.TextContent).Text
+		if !strings.Contains(text, want) {
+			t.Fatalf("%s: expected %q, got %.120s", name, want, text)
+		}
+		return text
+	}
+	call("list_accounts", nil, "denied")
+	const address = "local@example.invalid"
+	call("list_accounts", nil, address)
+	call("search_mail", map[string]any{"address": address, "limit": 21}, "invalid request")
+	call("search_mail", map[string]any{"address": address, "limit": 0}, "invalid request")
+	call("search_mail", map[string]any{"address": address, "query": "bounds"}, "Topic")
+	call("search_mail", map[string]any{"address": address, "query": "bounds", "limit": 20}, "Topic")
+	headers := call("search_mail", map[string]any{"address": address, "filter": "unread", "query": "bounds", "limit": 1}, "Topic")
+	var data struct{ Messages []struct{ ID string } }
+	if err := json.Unmarshal([]byte(headers), &data); err != nil || len(data.Messages) != 1 || strings.Contains(headers, "preview") {
+		t.Fatal("headers")
+	}
+	input := map[string]any{"id": data.Messages[0].ID}
+	body := call("read_mail", input, "body")
+	if strings.Contains(body, "original.txt") {
+		t.Fatal("attachment metadata")
+	}
+	call("prepare_account", map[string]any{"address": "new@gmail.com"}, "sign-in")
+	call("prepare_account", map[string]any{"address": "other@gmail.com"}, "busy")
+	call("open_rules", map[string]any{"address": "new@gmail.com"}, "expired")
+	call("open_rules", map[string]any{"address": "rules@gmail.com"}, "open failed")
+	call("list_accounts", nil, "rules@gmail.com")
 }

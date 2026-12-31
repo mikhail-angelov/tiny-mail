@@ -1,8 +1,9 @@
+import type { AgentOperation } from "./agent.ts";
 import { errorCodes } from "../shared/contract.ts";
 import type { MailError, Methods } from "../shared/contract.ts";
 
-type Operation = keyof Methods | "startup" | "cache" | "drafts" | "sync" | "helper" | "notify";
-type Status = MailError | "ready" | "recovered" | "slow" | "exception" | "unknown";
+type Operation = AgentOperation | keyof Methods | "agent" | "startup" | "window" | "cache" | "drafts" | "sync" | "helper" | "notify";
+type Status = "cancelled" | "approved" | "denied" | "enabled" | "disabled" | MailError | "ready" | "recovered" | "slow" | "exception" | "unknown";
 
 const limit = 512 * 1024;
 

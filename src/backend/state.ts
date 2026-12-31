@@ -4,7 +4,6 @@ import type { Listing } from "./protocol.ts";
 
 export interface Account extends Omit<AccountInfo,"address"> {
   attempt:number;
-  unseen?:number;
   connected?:boolean;
   session?:number;
   sending?:boolean;
@@ -24,7 +23,7 @@ export interface MailApp extends Pick<TinyApp,
   "badge"|"push"|"setTitle"|"setHideOnClose"|"show"|"notify"|"secrets"> {
   system?:Pick<TinyApp["system"],"locale">;
   menu:Pick<TinyApp["menu"],"set">;
-  win:Pick<TinyApp["win"],"open">;
+  win:Pick<TinyApp["win"],"open"|"close">;
   info:()=>Promise<{version:string}>;
   paths:()=>Promise<{executables:string|null;cache:string;data:string;logs:string}>;
   dialog:Pick<TinyApp["dialog"],"saveFile"|"openFiles"|"confirm">;
