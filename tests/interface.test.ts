@@ -516,6 +516,49 @@ test("mail interface with simulated native bridge",async t=>{
     assert.equal(settingsOpened,2);
   });
 
+  await t.test("the trash button moves the automatic first row while its HTML is still loading",async()=>{
+    const slow=Promise.withResolvers<Body>();
+    delay=slow.promise;
+    emit("showInbox",address);
+    await setImmediate();
+    delay=undefined;
+    assert.equal(element("#subject").textContent,"INBOX 7");
+    button("#trash");
+    await setImmediate();
+    assert.equal(element("#subject").textContent,"INBOX 6");
+    assert.ok(!element("#undo-bar").hidden);
+    slow.resolve({text:"Late reply",html:"<p>Late reply</p>"});
+    await setImmediate();
+    assert.match(element("#email-html","iframe").srcdoc,/Formatted/);
+    button("#commit-delete");
+    await setImmediate();
+    assert.deepEqual(changes.at(-1),{source:inbox,destination:"Bin"});
+  });
+
+  await t.test("Delete still works while the automatic read flag is being saved",async()=>{
+    const start=changes.length;
+    const pending=Promise.withResolvers<ChangeResult>();
+    unread=true;
+    writing=pending.promise;
+    emit("preferences",{...prefs,autoRead:true});
+    emit("showInbox",address);
+    await setImmediate();
+    writing=undefined;
+    assert.deepEqual(changes.slice(start),[{source:inbox,unread:false}]);
+    assert.equal(element("#actions").inert,false);
+    assert.equal(element("#trash","button").disabled,false);
+    press("Delete");
+    await setImmediate();
+    assert.equal(element("#subject").textContent,"INBOX 6");
+    pending.resolve({outcome:"confirmed",needsRefresh:false});
+    await setImmediate();
+    assert.equal(document.querySelectorAll(".row").length,1);
+    button("#commit-delete");
+    await setImmediate();
+    assert.deepEqual(changes.at(-1),{source:inbox,destination:"Bin"});
+    emit("preferences",prefs);
+  });
+
   await t.test("automatic first row honors auto-read and ignores a late reply from another folder",async()=>{
     const start=changes.length;
     emit("preferences",{...prefs,autoRead:true});

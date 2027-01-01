@@ -13,6 +13,8 @@ type Actions = Context & Pick<Reader,"reconcile"|"openMessage"> & {
 export function createActions({api,viewport,notify,model,getAccounts,getScope,role,refresh,reconcile,openMessage}:Actions) {
   const markingFolder=signal(false);
   const writes=signal(new Set<string>());
+  const autoReads=signal(new Set<string>());
+  const folderBusy=computed(()=>markingFolder.value || writes.value.size>0 || autoReads.value.size>0);
   function destination(selected:Message,type:string) {
     const folders = getAccounts().find(a => a.address===selected.account)?.folders || [];
     const matches = folders.filter(f => role(f)===type &&
@@ -27,6 +29,7 @@ export function createActions({api,viewport,notify,model,getAccounts,getScope,ro
     const items=model.chosen;
     const many=items.length>1;
     const busy=markingFolder.value || items.some(m=>writes.value.has(key(m)));
+    const savingReadFlag=items.some(m=>autoReads.value.has(key(m)));
     const unread=items.some(m=>m.unread);
     const sameAccount=items.every(m=>m.account===selected?.account);
     const folders=sameAccount?getAccounts().find(a=>a.address===selected?.account)?.folders ?? []:[];
@@ -38,11 +41,11 @@ export function createActions({api,viewport,notify,model,getAccounts,getScope,ro
     });
     const missing=items.some(m=>!destination(m,"trash"));
     const inTrash=items.some(m=>m.folder===destination(m,"trash"));
-    return {selected,many,busy,unread,sameAccount,targets,archiveDisabled,missing,inTrash};
+    return {selected,many,busy,savingReadFlag,unread,sameAccount,targets,archiveDisabled,missing,inTrash};
   });
 
   async function markFolderRead(address:string,folder:string) {
-    if (markingFolder.value || writes.value.size) return;
+    if (folderBusy.value) return;
     markingFolder.value=true;
     try {
       const result=await api.markFolderRead({address,folder});
@@ -70,18 +73,17 @@ export function createActions({api,viewport,notify,model,getAccounts,getScope,ro
     } finally { markingFolder.value=false; }
   }
 
-  const folderBusy=computed(()=>markingFolder.value || writes.value.size>0);
-
   async function apply(changes:Change[],automatic=false) {
     const scope=getScope(), query=model.query;
     const first=changes[0];
     if (!first) return;
-    writes.value=new Set([...writes.value,...changes.map(c=>key(c.source))]);
+    const active=automatic?autoReads:writes;
+    active.value=new Set([...active.value,...changes.map(c=>key(c.source))]);
     let results:ChangeResult[];
     try {
       results=changes.length===1?[await api.change(first)]:await api.changeMany(changes);
     } catch { results=[]; }
-    const remaining=new Set(writes.value);
+    const remaining=new Set(active.value);
     const applied=new Map<string,boolean|undefined>();
     let failed=0, unknown=0, reload=false, cacheError=false;
     for (const [i,c] of changes.entries()) {
@@ -96,8 +98,9 @@ export function createActions({api,viewport,notify,model,getAccounts,getScope,ro
     }
     const confirmed=applied.size;
     model.keepPosition(viewport,()=>{
-      writes.value=remaining;
-      model.setPending(changes.map(c=>key(c.source)),false);
+      active.value=remaining;
+      // A late read acknowledgement must not reveal a row queued for trash.
+      if (first.destination) model.setPending(changes.map(c=>key(c.source)),false);
       model.apply(applied,!automatic && getScope().type==="unread");
     });
     reconcile();
@@ -155,8 +158,8 @@ export function createActions({api,viewport,notify,model,getAccounts,getScope,ro
   }
   function change(action:"seen"|"move"|"trash"|"archive",dest?:string) {
     const items=model.chosen;
-    const {busy,missing,inTrash,targets}=toolbar.value;
-    if (!items.length || busy) return;
+    const {busy,savingReadFlag,missing,inTrash,targets}=toolbar.value;
+    if (!items.length || busy || (savingReadFlag && action!=="trash")) return;
     if (action==="trash" && (missing || inTrash)) {
       notify(missing?t("Не найдена корзина ящика"):t("Письмо уже в корзине"));
       return;
@@ -178,7 +181,8 @@ export function createActions({api,viewport,notify,model,getAccounts,getScope,ro
     else void apply(changes);
   }
   function markRead(m:Message) {
-    if (!writes.value.has(key(m)) && model.selection===key(m) && model.chosen.length===1) {
+    const id=key(m);
+    if (!writes.value.has(id) && !autoReads.value.has(id) && model.selection===id && model.chosen.length===1) {
       return apply([{source:source(m),unread:false}],true);
     }
   }
